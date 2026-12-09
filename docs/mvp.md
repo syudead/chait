@@ -53,6 +53,6 @@
 エラー形式: `{ "error": { "code": "...", "message": "..." } }`、ステータスは `httpStatusOf`。
 
 ## 開発
-- `npm run dev`（wrangler dev, http://localhost:8787）、`npm test`（vitest + workers pool）、`npm run typecheck`
-- UI: `npx vite build ui`（出力 `ui/dist`）、開発中は `npx vite ui`（/api と /mcp を 8787 へプロキシ）
+- `npm run dev`（wrangler dev, http://localhost:8790）、`npm test`（vitest + workers pool）、`npm run typecheck`
+- UI: `npx vite build ui`（出力 `ui/dist`）、開発中は `npx vite ui`（/api と /mcp を 8790 へプロキシ）
 - ローカルのシークレットは `.dev.vars`（OWNER_TOKEN=dev-owner-token）

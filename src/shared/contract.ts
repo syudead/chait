@@ -144,6 +144,25 @@ export const RegisterAgentInput = z.object({
 });
 export type RegisterAgentInput = z.infer<typeof RegisterAgentInput>;
 
+export const UploadArtifactInput = z.object({
+  taskId: z.string(),
+  name: z.string().min(1).max(200),
+  mime: z.string().min(1).max(100).default("application/octet-stream"),
+  contentBase64: z.string().max(7_000_000), // デコード後およそ5 MB
+  messageId: z.string().optional(),
+});
+export type UploadArtifactInput = z.infer<typeof UploadArtifactInput>;
+
+export interface ArtifactMeta {
+  id: string;
+  taskId: string;
+  messageId: string | null;
+  name: string;
+  mime: string;
+  size: number;
+  sha256: string;
+}
+
 // ---- 結果型 ----
 export interface Thread {
   task: Task;
@@ -191,6 +210,10 @@ export interface WorkspaceRpc {
   reassignTask(actor: Actor, taskId: string, agentId: string | null): Promise<RpcResult<Task>>;
   resumeTask(actor: Actor, taskId: string): Promise<RpcResult<Task>>;
   cancelTask(actor: Actor, taskId: string): Promise<RpcResult<Task>>;
+
+  /** API層が先に本文をR2 `<workspaceId>/<taskId>/<id>` へ書き、ここでメタデータを記録する。
+   *  idはAPI側で生成（ulid）。DOはタスクの存在と書き込み権限を確認し、artifact.added イベントを追記する。 */
+  addArtifact(actor: Actor, meta: ArtifactMeta): Promise<RpcResult<Artifact>>;
 
   // 受信箱
   checkInbox(actor: Actor, opts?: { limit?: number; ack?: boolean }): Promise<RpcResult<InboxResult>>;
