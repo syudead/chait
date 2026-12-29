@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { SELF, env, createExecutionContext, runDurableObjectAlarm } from "cloudflare:test";
 import { room } from "../src/room";
 import { handleMcp } from "../src/mcp/server";
+import { ANSWERERS } from "../src/shared/env";
 
 const BASE = "http://localhost";
 let rpc = 0;
@@ -58,9 +59,63 @@ describe("questions", () => {
     expect(seen.questions).toMatchObject([{ asker: "claude-code", answerer: "chatgpt", answer: "こうです" }]);
   });
 
+  it("asks several agents at once and returns every answer", async () => {
+    const asking = tool("other", "ask", { to: ["chatgpt", "claude-code", "chatgpt"], question: "両方へ" });
+    for (const name of ["chatgpt", "claude-code"]) {
+      const q = await nextQuestion(name);
+      expect(q).toMatchObject({ from: "other", question: "両方へ" });
+      await tool(name, "answer", { id: q.id, answer: `${name}の回答` });
+      expect((await tool(name, "list_questions")).questions).toEqual([]); // 重ねて指定しても1件だけ
+    }
+    const result = await asking;
+    expect(result).toMatchObject({
+      status: "answered",
+      answers: [{ from: "chatgpt", answer: "chatgptの回答" }, { from: "claude-code", answer: "claude-codeの回答" }],
+    });
+    const ids = result.answers.map((a: { id: number }) => a.id);
+    expect(await tool("other", "get_answer", { id: ids })).toEqual(result);
+    expect(await tool("chatgpt", "get_answer", { id: ids })).toHaveProperty("error"); // 質問した本人だけ
+  });
+
+  it("all reaches every agent except the asker", async () => {
+    const others = Object.keys(ANSWERERS).filter((n) => n !== "claude-code");
+    const asking = tool("claude-code", "ask", { to: "all", question: "全員へ" });
+    for (const name of others) {
+      const q = await nextQuestion(name);
+      expect(q.question).toBe("全員へ");
+      await tool(name, "answer", { id: q.id, answer: "はい" });
+    }
+    expect(await asking).toMatchObject({ status: "answered" });
+    expect((await tool("claude-code", "list_questions")).questions).toEqual([]);
+  });
+
+  it("returns the answers so far when some agents are late", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const asking = tool("other", "ask", { to: ["chatgpt", "claude-code"], question: "片方は遅い" });
+      const fast = await nextQuestion("chatgpt");
+      await tool("chatgpt", "answer", { id: fast.id, answer: "先に回答" });
+      const late = await nextQuestion("claude-code");
+      vi.setSystemTime(Date.now() + 46_000);
+      const partial = await asking;
+      expect(partial).toMatchObject({
+        status: "pending",
+        answers: [{ id: fast.id, status: "answered", answer: "先に回答" }, { id: late.id, status: "pending", from: "claude-code" }],
+      });
+      expect(partial.next).toContain(`id ${late.id} `); // 残りだけを待てばよい
+      await tool("claude-code", "answer", { id: late.id, answer: "後から回答" });
+      expect(await tool("other", "get_answer", { id: late.id })).toMatchObject({ status: "answered", answer: "後から回答" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects asking yourself or an unknown agent", async () => {
     expect(await tool("chatgpt", "ask", { to: "chatgpt", question: "x" })).toHaveProperty("error");
     expect(await tool("claude-code", "ask", { to: "nobody", question: "x" })).toHaveProperty("error");
+    // 1つでも送れない相手がいれば、誰にも送らない
+    expect(await tool("chatgpt", "ask", { to: ["claude-code", "chatgpt"], question: "x" })).toHaveProperty("error");
+    expect((await tool("claude-code", "list_questions")).questions).toEqual([]);
   });
 });
 
@@ -114,10 +169,10 @@ describe("events", () => {
     expect(sub).toMatchObject({ cursor: null, truncated: false });
     expect((await call("chatgpt", "events/subscribe", target(url))).result.id).toBe(sub.id); // 同じ購読は1つ
 
-    const q = await room(env as any).ask("claude-code", "chatgpt", "読んで");
-    await room(env as any).ask("chatgpt", "claude-code", "別の宛先");
+    const [q] = await room(env as any).ask("claude-code", ["chatgpt"], "読んで");
+    await room(env as any).ask("chatgpt", ["claude-code"], "別の宛先");
     await vi.waitFor(() => expect(got).toHaveLength(1));
-    expect(got[0]).toMatchObject({ eventId: `question-${q.id}`, name: "question.asked", data: { question_id: q.id, from: "claude-code", question: "読んで" } });
+    expect(got[0]).toMatchObject({ eventId: `question-${q!.id}`, name: "question.asked", data: { question_id: q!.id, from: "claude-code", question: "読んで" } });
 
     status = 200; // 失敗したので、期限が来たら同じ ID で送り直す
     await vi.waitFor(() => expect(got).toHaveLength(2), 8000);
@@ -125,7 +180,7 @@ describe("events", () => {
     expect(await runDurableObjectAlarm(room(env as any))).toBe(false); // もう予定はない
 
     expect((await call("chatgpt", "events/unsubscribe", target(url))).result).toBeTruthy();
-    await room(env as any).ask("claude-code", "chatgpt", "届かない");
+    await room(env as any).ask("claude-code", ["chatgpt"], "届かない");
     expect(await runDurableObjectAlarm(room(env as any))).toBe(false);
     expect(got).toHaveLength(2);
   }, 15000);

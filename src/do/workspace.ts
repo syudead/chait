@@ -32,15 +32,19 @@ export class WorkspaceDO extends DurableObject<Env> {
       PRIMARY KEY (question, subscription))`);
   }
 
-  async ask(asker: string, answerer: string, question: string): Promise<Question> {
-    const q = this.changed(this.sql
-      .exec<Row>(`INSERT INTO questions (asker, answerer, question, asked_at) VALUES (?, ?, ?, ?) RETURNING *`,
-        asker, answerer, question, new Date().toISOString())
-      .one());
-    this.sql.exec(`INSERT INTO deliveries (question, subscription, due) SELECT ?, id, ? FROM subscriptions WHERE owner = ? AND expiresAt > ?`,
-      q.id, Date.now(), answerer, Date.now());
+  /** 同じ質問を相手ごとに1件ずつ作る。回答も相手ごとに1回。 */
+  async ask(asker: string, answerers: string[], question: string): Promise<Question[]> {
+    const asked = answerers.map((answerer) => {
+      const q = this.changed(this.sql
+        .exec<Row>(`INSERT INTO questions (asker, answerer, question, asked_at) VALUES (?, ?, ?, ?) RETURNING *`,
+          asker, answerer, question, new Date().toISOString())
+        .one());
+      this.sql.exec(`INSERT INTO deliveries (question, subscription, due) SELECT ?, id, ? FROM subscriptions WHERE owner = ? AND expiresAt > ?`,
+        q.id, Date.now(), answerer, Date.now());
+      return q;
+    });
     await this.schedule();
-    return q;
+    return asked;
   }
 
   isSubscribed(id: string): boolean {
@@ -97,10 +101,9 @@ export class WorkspaceDO extends DurableObject<Env> {
     return row ? this.changed(row) : null;
   }
 
-  /** 質問した本人だけが取れる。 */
-  get(id: number, asker: string): Question | null {
-    const row = this.sql.exec<Row>(`SELECT * FROM questions WHERE id = ? AND asker = ?`, id, asker).toArray()[0];
-    return row ? toQuestion(row) : null;
+  /** 質問した本人だけが取れる。取れないものは結果に含めない。 */
+  get(ids: number[], asker: string): Question[] {
+    return ids.flatMap((id) => this.sql.exec<Row>(`SELECT * FROM questions WHERE id = ? AND asker = ?`, id, asker).toArray().map(toQuestion));
   }
 
   /** answerer 宛ての未回答の質問（古い順）。 */
