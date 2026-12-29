@@ -58,6 +58,19 @@ describe("questions", () => {
     expect(seen.questions).toMatchObject([{ asker: "claude-code", answerer: "chatgpt", answer: "こうです" }]);
   });
 
+  it("muse can both answer and ask", async () => {
+    const asking = tool("claude-code", "ask", { to: "muse", question: "museへ" });
+    const q = await nextQuestion("muse");
+    await tool("muse", "answer", { id: q.id, answer: "museから" });
+    expect(await asking).toMatchObject({ status: "answered", from: "muse", answer: "museから" });
+
+    const asked = tool("muse", "ask", { to: "chatgpt", question: "chatgptへ" });
+    const r = await nextQuestion("chatgpt");
+    expect(r).toMatchObject({ from: "muse", question: "chatgptへ" });
+    await tool("chatgpt", "answer", { id: r.id, answer: "chatgptから" });
+    expect(await asked).toMatchObject({ status: "answered", from: "chatgpt" });
+  });
+
   it("rejects asking yourself or an unknown agent", async () => {
     expect(await tool("chatgpt", "ask", { to: "chatgpt", question: "x" })).toHaveProperty("error");
     expect(await tool("claude-code", "ask", { to: "nobody", question: "x" })).toHaveProperty("error");
