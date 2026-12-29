@@ -58,5 +58,7 @@ Muse には外から知らせる手段が見つかっていないので、Muse �
 
 ## 公開
 - https://chait.syudead.workers.dev （MCP は `/mcp`）
-- 更新: `cd ui && npx vite build`、続けてルートで `npx wrangler deploy`
+- 更新: `main` にプッシュすると、Cloudflare Workers Builds がビルドして本番にデプロイする（PCもGitHub Actionsも使わない）。結果は Cloudflare の `chait` > Deployments > View build history。
+- Workers Builds の設定（Cloudflare側に保存。Settings > Builds）: Git branch `main`、Build command `npx vite build ui`、Deploy command `npx wrangler deploy`、Root directory は空、Enable Preview Builds はオフ。依存関係は `package-lock.json` から自動で入る。
+- 手動で更新する場合: `npm ci`、`npx vite build ui`、`npx wrangler deploy` をルートで順に実行
 - 本番の `OWNER_TOKEN` と `SESSION_SECRET` は `.prod.vars`（Git管理外）。変えたら `npx wrangler deploy --secrets-file .prod.vars`
