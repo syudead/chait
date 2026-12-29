@@ -54,7 +54,7 @@ try {
 console.log("negotiated protocol:", client.getNegotiatedProtocolVersion?.() ?? "(n/a)");
 const tools = await client.listTools();
 console.log("tools:", tools.tools.map((t) => t.name).join(" "));
-for (const [name, args] of [["whoami", {}], ["list_open_tasks", {}], ["check_inbox", { ack: false }]]) {
+for (const [name, args] of [["list_questions", {}]]) {
   const r = await client.callTool({ name, arguments: args });
   console.log(`--- ${name}${r.isError ? " (error)" : ""}\n${r.content.map((c) => c.text ?? "").join("\n").slice(0, 600)}`);
 }

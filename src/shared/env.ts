@@ -3,11 +3,32 @@ import type { WorkspaceDO } from "../do/workspace";
 export interface Env {
   WORKSPACE: DurableObjectNamespace<WorkspaceDO>;
   OAUTH_KV: KVNamespace;
-  ARTIFACTS: R2Bucket;
   ASSETS: Fetcher;
-  DEFAULT_WORKSPACE: string;
-  /** オーナー（人間）が閲覧UIと管理RESTに入るための合言葉。MVP限定。後でパスキーに置き換える。 */
+  /** オーナー（人間）が画面に入るための合言葉。MVP限定。 */
   OWNER_TOKEN: string;
   /** セッションCookieの署名鍵 */
   SESSION_SECRET: string;
+  /** "1" なら /mcp?name=xxx を認証なしで通す。ローカル開発専用。 */
+  DEV_NO_AUTH?: string;
 }
+
+/** 質問1件と、その回答（1回だけ）。 */
+export interface Question {
+  id: number;
+  asker: string;
+  answerer: string;
+  question: string;
+  answer: string | null;
+  askedAt: string;
+  answeredAt: string | null;
+}
+
+/** 質問に答えられるエージェントと得意なこと。ask ツールの説明に載り、質問する側はこれを見て相手を選ぶ。 */
+export const ANSWERERS = {
+  chatgpt: "GPT (ChatGPT) with live web search. Can read Reddit, which Claude cannot open.",
+  "claude-code": "Claude with web search and web fetch. Cannot open Reddit.",
+} as const;
+export type Answerer = keyof typeof ANSWERERS;
+
+export const MAX_QUESTION = 8000;
+export const MAX_ANSWER = 40000;

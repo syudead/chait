@@ -1,70 +1,68 @@
-// 担当: api。Worker の入口（OAuthプロバイダ、/mcp、/api/v1、/login、静的アセット）。
-//
-// 認証の流れ:
-// - OAuthProvider が /token, /register, /.well-known/* を処理し、/mcp を保護する。
-//   /mcp の Bearer は OAuth アクセストークン（KV）→ 見つからなければ resolveExternalToken で固定APIキー（ck_...）。
-// - /api/v1/* は defaultHandler（Hono）側で resolveActor が Bearer（APIキー or OAuthトークンを unwrapToken）か
-//   オーナーCookie を判定する（オーナー用RESTがCookie認証なので apiRoute にはしない）。
-// - リソースURI（トークンの audience）はリクエストのオリジン + "/mcp"。オリジンごとにプロバイダを作ってキャッシュする。
+// Worker の入口。
+// - /mcp: OAuth アクセストークン（同意画面でオーナーが付けたエージェント名が props に入る）
+// - /api/v1/*: オーナーのCookie（画面用、閲覧のみ）
+// - /authorize, /login: auth/routes.ts。/token, /register, /.well-known/* は OAuthProvider が処理。
 import { Hono } from "hono";
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import type { Env } from "./shared/env";
-import api from "./api/rest";
-import { authRoutes } from "./auth/routes";
-import { agentActor, isAgentProps, type WorkerEnv } from "./auth/actor";
-import { lookupApiKey } from "./auth/keys";
+import { authRoutes, type WorkerEnv } from "./auth/routes";
+import { readOwnerSession } from "./auth/session";
 import { handleMcp } from "./mcp/server";
-import { errorResponse } from "./api/workspace";
+import { room } from "./room";
 
 export { WorkspaceDO } from "./do/workspace";
 
+const api = new Hono<{ Bindings: WorkerEnv }>();
+api.use(async (c, next) => {
+  if (!(await readOwnerSession(c.env, c.req.raw))) return c.json({ error: "unauthorized" }, 401);
+  await next();
+});
+api.get("/questions", async (c) => c.json({ questions: await room(c.env).recent() }));
+api.get("/subscriptions", async (c) => c.json({ subscriptions: await room(c.env).subscriptions() }));
+api.get("/stream", (c) => room(c.env).fetch(c.req.raw));
+
 const app = new Hono<{ Bindings: WorkerEnv }>();
-app.get("/api/v1/health", (c) => c.json({ ok: true }));
 app.route("/api/v1", api);
 app.route("/", authRoutes);
-app.all("*", (c) => (c.env.ASSETS ? c.env.ASSETS.fetch(c.req.raw) : c.notFound()));
+app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
 
-const mcpApiHandler: ExportedHandler<Env> & { fetch: NonNullable<ExportedHandler<Env>["fetch"]> } = {
-  fetch(request, env, ctx) {
-    const props = (ctx as ExecutionContext & { props?: unknown }).props;
-    if (!isAgentProps(props)) return errorResponse("forbidden", "token is not bound to an agent");
-    return handleMcp(request as Request, env, ctx, agentActor(props));
+const mcpHandler = {
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const props = (ctx as ExecutionContext & { props?: { name?: unknown } }).props;
+    if (typeof props?.name !== "string") return Response.json({ error: "token has no agent name; sign in again" }, { status: 403 });
+    return handleMcp(request, env, ctx, props.name);
   },
 };
 
+// トークンの audience（リソースURI）はリクエストのオリジン + "/mcp"。オリジンごとにプロバイダを作る。
 const providers = new Map<string, OAuthProvider<Env>>();
-
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** OAuth のリソースURIは https 必須（http はループバックのみ可）。http の非ループバックは https 表記に寄せる。 */
-function canonicalOrigin(url: URL): string {
-  return url.protocol === "http:" && !LOOPBACK.has(url.hostname) ? `https://${url.host}` : url.origin;
-}
-
 function providerFor(origin: string): OAuthProvider<Env> {
   let p = providers.get(origin);
-  if (p) return p;
-  const resource = `${origin}/mcp`;
-  p = new OAuthProvider<Env>({
-    apiRoute: "/mcp",
-    apiHandler: mcpApiHandler,
-    defaultHandler: { fetch: (req, env, ctx) => app.fetch(req as Request, env, ctx) },
-    authorizeEndpoint: "/authorize",
-    tokenEndpoint: "/token",
-    clientRegistrationEndpoint: "/register",
-    resourceMetadata: { resource, resource_name: "chait" },
-    // 固定APIキーは OAuth の KV に無いので、ここで検証して同じ props 形で渡す。
-    resolveExternalToken: async ({ token, env }) => {
-      const rec = await lookupApiKey(env, token);
-      return rec ? { props: { agentId: rec.agentId, workspaceId: rec.workspaceId }, audience: resource } : null;
-    },
-  });
-  providers.set(origin, p);
+  if (!p) {
+    p = new OAuthProvider<Env>({
+      apiRoute: "/mcp",
+      apiHandler: mcpHandler,
+      defaultHandler: { fetch: (req, env, ctx) => app.fetch(req as Request, env, ctx) },
+      authorizeEndpoint: "/authorize",
+      tokenEndpoint: "/token",
+      clientRegistrationEndpoint: "/register",
+      resourceMetadata: { resource: `${origin}/mcp`, resource_name: "chait" },
+    });
+    providers.set(origin, p);
+  }
   return p;
 }
 
 export default {
   fetch(request, env, ctx) {
-    return providerFor(canonicalOrigin(new URL(request.url))).fetch(request, env, ctx);
+    const url = new URL(request.url);
+    // 開発用: DEV_NO_AUTH=1（.dev.vars のみ。本番には設定しない）なら /mcp?name=xxx を認証なしで通す。
+    // Origin 付き（ブラウザのページから）は通さない。
+    if (env.DEV_NO_AUTH === "1" && url.pathname === "/mcp" && !request.headers.has("Origin")) {
+      const name = url.searchParams.get("name")?.trim().slice(0, 40);
+      if (!name) return Response.json({ error: "add ?name=<your name> to the URL" }, { status: 400 });
+      return handleMcp(request, env, ctx, name);
+    }
+    return providerFor(url.origin).fetch(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

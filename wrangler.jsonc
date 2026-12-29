@@ -4,6 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-08-20",
   "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
   "assets": {
     "directory": "ui/dist",
     "binding": "ASSETS",
@@ -14,9 +15,6 @@
     "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceDO" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceDO"] }],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local-oauth-kv" }],
-  "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "chait-artifacts" }],
-  "triggers": { "crons": ["0 3 * * *"] },
-  "vars": { "DEFAULT_WORKSPACE": "default" }
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "a9edd1a406c44e48b3e50d4e7013ee31" }]
   // secrets（ローカルは .dev.vars）: OWNER_TOKEN, SESSION_SECRET
 }

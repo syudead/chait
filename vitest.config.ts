@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
-      miniflare: { bindings: { OWNER_TOKEN: "test-owner", SESSION_SECRET: "test-secret" } },
+      miniflare: { bindings: { OWNER_TOKEN: "test-owner", SESSION_SECRET: "test-secret", DEV_NO_AUTH: "" } },
     }),
   ],
   test: { include: ["test/**/*.test.ts"] },
