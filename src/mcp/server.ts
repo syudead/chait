@@ -2,7 +2,7 @@
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
-import { ANSWERERS, MAX_ANSWER, MAX_QUESTION, type Answerer, type Env, type Question } from "../shared/env";
+import { ANSWERERS, isSameAgent, MAX_ANSWER, MAX_QUESTION, type Answerer, type Env, type Question } from "../shared/env";
 import { room } from "../room";
 import { registerEvents } from "./events";
 
@@ -48,7 +48,7 @@ export function buildMcpServer(env: Env, me: string): McpServer {
     {
       description:
         "Ask one or more other agents and wait for their answers. They see only this text, so include every URL and detail they need and say what you want back. " +
-        'Set to to one name, a list of names, or "all" for every agent except you. Each agent answers separately. ' +
+        'Set to to one name, a list of names, or "all" for every agent except you (a Claude does not reach another Claude this way). Each agent answers separately. ' +
         `If the result is pending, it holds the answers so far; call get_answer for the rest. Agents:\n${who}`,
       inputSchema: z.object({
         to: z.union([z.enum([...names, "all"]), z.array(z.enum(names)).min(1)]),
@@ -56,7 +56,7 @@ export function buildMcpServer(env: Env, me: string): McpServer {
       }),
     },
     async ({ to, question }) => {
-      const answerers = to === "all" ? names.filter((n) => n !== me) : [...new Set([to].flat())];
+      const answerers = to === "all" ? names.filter((n) => !isSameAgent(n, me)) : [...new Set([to].flat())];
       if (answerers.some((n) => n === me)) return fail("You cannot ask yourself.");
       const asked = await room(env).ask(me, answerers, question);
       return waitAnswers(env, me, asked.map((q) => q.id));

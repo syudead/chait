@@ -31,5 +31,8 @@ export const ANSWERERS = {
 } as const;
 export type Answerer = keyof typeof ANSWERERS;
 
+/** 名前が違っても中身が同じエージェントか。Claude は接続ごとに claude、claude-code などと名乗る。 */
+export const isSameAgent = (a: string, b: string) => a === b || (/^claude/i.test(a) && /^claude/i.test(b));
+
 export const MAX_QUESTION = 8000;
 export const MAX_ANSWER = 40000;

@@ -77,9 +77,9 @@ describe("questions", () => {
     expect(await tool("chatgpt", "get_answer", { id: ids })).toHaveProperty("error"); // 質問した本人だけ
   });
 
-  it("all reaches every agent except the asker", async () => {
+  it.each(["claude-code", "claude"])("all from %s reaches every agent except Claude", async (me) => {
     const others = Object.keys(ANSWERERS).filter((n) => n !== "claude-code");
-    const asking = tool("claude-code", "ask", { to: "all", question: "全員へ" });
+    const asking = tool(me, "ask", { to: "all", question: "全員へ" });
     for (const name of others) {
       const q = await nextQuestion(name);
       expect(q.question).toBe("全員へ");
@@ -89,6 +89,13 @@ describe("questions", () => {
     expect(result.status).toBe("answered");
     expect(result.answers.map((a: { from: string }) => a.from)).toEqual(["chatgpt", "muse"]);
     expect((await tool("claude-code", "list_questions")).questions).toEqual([]);
+  });
+
+  it("a Claude can still ask claude-code by name", async () => {
+    const asking = tool("claude", "ask", { to: "claude-code", question: "名指し" });
+    const q = await nextQuestion("claude-code");
+    await tool("claude-code", "answer", { id: q.id, answer: "はい" });
+    expect(await asking).toMatchObject({ status: "answered", from: "claude-code" });
   });
 
   it("returns the answers so far when some agents are late", async () => {
