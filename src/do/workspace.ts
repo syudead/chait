@@ -2,9 +2,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env, Question } from "../shared/env";
 import { sendQuestion, type Subscription } from "../mcp/events";
+import { Unpaired, findVm, notifyMuse, type Device, type Pairing, type Store } from "../muse/push";
+import type { z } from "zod";
 
 /** 通知に失敗したときの再送間隔（秒）。使い切ったらあきらめる。 */
 const RETRY = [5, 20, 80, 320];
+/** deliveries での Muse の名前。Webhook の購読ではないので subscriptions には載らない。 */
+const MUSE = "muse";
 
 type Row = {
   id: number; asker: string; answerer: string; question: string;
@@ -41,6 +45,7 @@ export class WorkspaceDO extends DurableObject<Env> {
         .one());
       this.sql.exec(`INSERT INTO deliveries (question, subscription, due) SELECT ?, id, ? FROM subscriptions WHERE owner = ? AND expiresAt > ?`,
         q.id, Date.now(), answerer, Date.now());
+      if (answerer === "muse" && this.muse.get()) this.sql.exec(`INSERT INTO deliveries (question, subscription, due) VALUES (?, ?, ?)`, q.id, MUSE, Date.now());
       return q;
     });
     await this.schedule();
@@ -66,6 +71,47 @@ export class WorkspaceDO extends DurableObject<Env> {
     this.sql.exec(`DELETE FROM deliveries WHERE subscription = ?`, id);
   }
 
+  private museTurn: Promise<unknown> = Promise.resolve();
+  private muse: Store = {
+    get: () => this.ctx.storage.kv.get<Device>(MUSE),
+    save: (from, to) => {
+      if (this.muse.get()?.nodeId === from.nodeId) this.ctx.storage.kv.put(MUSE, to);
+    },
+  };
+
+  /** Muse への登録を保存する。Muse が受け付けなければ、前の登録に戻してその理由を返す。 */
+  async pairMuse(pairing: z.infer<typeof Pairing>): Promise<string | null> {
+    const before = this.muse.get();
+    const device: Device = { ...pairing, chatId: before?.chatId ?? crypto.randomUUID() };
+    this.ctx.storage.kv.put(MUSE, device);
+    try {
+      await findVm(this.muse, device);
+      return null;
+    } catch (e) {
+      // 通信の失敗なら登録は残す（トークンはもう更新されているかもしれず、次の通知でまた試せる）
+      if (e instanceof Unpaired) {
+        if (before) this.ctx.storage.kv.put(MUSE, before);
+        else this.ctx.storage.kv.delete(MUSE);
+      }
+      return (e as Error).message;
+    }
+  }
+
+  /** Muse に知らせ、Webhook の応答と同じ数字にする（0 は送り直す）。 */
+  private async pushMuse(question: number): Promise<number> {
+    const paired = this.muse.get()?.nodeId;
+    // 同時にトークンを更新すると登録が無効になりうるので、1件ずつ送る
+    const sending = this.museTurn.then(() => notifyMuse(this.muse, question));
+    this.museTurn = sending;
+    const outcome = await sending;
+    console.log(`question ${question}: muse ${outcome}`);
+    if (outcome === "unpaired" && this.muse.get()?.nodeId === paired) {
+      console.error("muse: 登録が無効です。scripts/muse/pair.ps1 で登録し直してください");
+      this.ctx.storage.kv.delete(MUSE);
+    }
+    return outcome === "not_sent" ? 0 : 200;
+  }
+
   private async schedule() {
     const { due } = this.sql.exec<{ due: number | null }>(`SELECT MIN(due) AS due FROM deliveries`).one();
     if (due !== null) await this.ctx.storage.setAlarm(due);
@@ -78,7 +124,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     await Promise.all(due.map(async (d) => {
       const q = this.sql.exec<Row>(`SELECT * FROM questions WHERE id = ? AND answer IS NULL`, d.question).toArray()[0];
       const sub = this.sql.exec<Subscription & Record<string, SqlStorageValue>>(`SELECT * FROM subscriptions WHERE id = ? AND expiresAt > ?`, d.subscription, now).toArray()[0];
-      const status = q && sub ? await sendQuestion(sub, toQuestion(q)) : 200;
+      const status = q && d.subscription === MUSE ? await this.pushMuse(q.id) : q && sub ? await sendQuestion(sub, toQuestion(q)) : 200;
       console.log(`question ${d.question}: push HTTP ${status}`);
       if (status === 410) return this.unsubscribe(d.subscription);
       const wait = RETRY[d.attempts];

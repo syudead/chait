@@ -1,6 +1,6 @@
 // Worker の入口。
 // - /mcp: OAuth アクセストークン（同意画面でオーナーが付けたエージェント名が props に入る）
-// - /api/v1/*: オーナーのCookie（画面用、閲覧のみ）
+// - /api/v1/*: オーナーのCookie（画面用の閲覧と、Muse への登録の保存）
 // - /authorize, /login: auth/routes.ts。/token, /register, /.well-known/* は OAuthProvider が処理。
 import { Hono } from "hono";
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
@@ -8,6 +8,7 @@ import type { Env } from "./shared/env";
 import { authRoutes, type WorkerEnv } from "./auth/routes";
 import { readOwnerSession } from "./auth/session";
 import { handleMcp } from "./mcp/server";
+import { Pairing } from "./muse/push";
 import { room } from "./room";
 
 export { WorkspaceDO } from "./do/workspace";
@@ -19,6 +20,14 @@ api.use(async (c, next) => {
 });
 api.get("/questions", async (c) => c.json({ questions: await room(c.env).recent() }));
 api.get("/subscriptions", async (c) => c.json({ subscriptions: await room(c.env).subscriptions() }));
+/** scripts/muse/pair.ps1 が登録を渡す。JSON だけを受けるので、ほかのサイトのフォームからは送れない。 */
+api.post("/muse", async (c) => {
+  if (!c.req.header("content-type")?.includes("application/json")) return c.json({ error: "send JSON" }, 415);
+  const pairing = Pairing.safeParse(await c.req.json().catch(() => null));
+  if (!pairing.success) return c.json({ error: "invalid pairing" }, 400);
+  const problem = await room(c.env).pairMuse(pairing.data);
+  return problem ? c.json({ error: problem }, 502) : c.json({ ok: true });
+});
 api.get("/stream", (c) => room(c.env).fetch(c.req.raw));
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
