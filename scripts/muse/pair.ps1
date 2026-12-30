@@ -58,7 +58,7 @@ if (-not (Test-Path "$root\ready-$sdk")) {
     Get-Part 'tools/' "$root\python" 'https://api.nuget.org/v3-flatcontainer/python/3.13.17/python.3.13.17.nupkg' `
         'dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5'
     & $python -m pip install -q --no-warn-script-location --disable-pip-version-check --only-binary :all: `
-        cryptography==51.0.1 websockets==17.4 certifi==2026.11.20
+        --require-hashes -r "$PSScriptRoot\requirements.txt"
     if ($LASTEXITCODE) { throw '部品を入れられませんでした' }
     Get-Part "muse-gadget-sdk-$sdk/linux/src/musegadget/" "$root\python\Lib\site-packages\musegadget" `
         "https://github.com/facebookincubator/muse-gadget-sdk/archive/$sdk.zip" `
