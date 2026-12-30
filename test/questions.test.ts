@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { SELF, env, createExecutionContext, runDurableObjectAlarm } from "cloudflare:test";
-import { room } from "../src/room";
+import { room } from "../src/workspace/room";
 import { handleMcp } from "../src/mcp/server";
-import { ANSWERERS } from "../src/shared/env";
+import { AGENT_IDS } from "../src/shared/agents";
 
 const BASE = "http://localhost";
 let rpc = 0;
@@ -56,7 +56,7 @@ describe("questions", () => {
     const login = await SELF.fetch(`${BASE}/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: "test-owner" }) });
     const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
     const seen = (await (await SELF.fetch(`${BASE}/api/v1/questions`, { headers: { cookie } })).json()) as any;
-    expect(seen.questions).toMatchObject([{ asker: "claude-code", answerer: "chatgpt", answer: "こうです" }]);
+    expect(seen.questions).toMatchObject([{ asker: "claude-code", text: "Redditのこの投稿は？", replies: [{ agent: "chatgpt", text: "こうです", notice: "none" }] }]);
   });
 
   it("asks several agents at once and returns every answer", async () => {
@@ -78,7 +78,7 @@ describe("questions", () => {
   });
 
   it.each(["claude-code", "claude"])("all from %s reaches every agent except Claude", async (me) => {
-    const others = Object.keys(ANSWERERS).filter((n) => n !== "claude-code");
+    const others = AGENT_IDS.filter((n) => n !== "claude-code");
     const asking = tool(me, "ask", { to: "all", question: "全員へ" });
     for (const name of others) {
       const q = await nextQuestion(name);
@@ -242,8 +242,8 @@ describe("events", () => {
     expect((await register({ url, secret }, cookie)).status).toBe(200); // 置き換わる
     expect(got).toHaveLength(0); // 登録だけでは Grok を動かさない
 
-    const seen = await (await SELF.fetch(`${BASE}/api/v1/subscriptions`, { headers: { cookie } })).text();
-    expect(JSON.parse(seen).subscriptions).toMatchObject([{ owner: "grok", host: "receiver.example.com" }]);
+    const seen = await (await SELF.fetch(`${BASE}/api/v1/agents`, { headers: { cookie } })).text();
+    expect(JSON.parse(seen).agents).toContainEqual({ id: "grok", push: "webhook", notifiable: true, host: "receiver.example.com", notifyUntil: null });
     expect(seen).not.toContain(secret);
 
     const [q] = await room(env as any).ask("claude-code", ["grok"], "Xで調べて");

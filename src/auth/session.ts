@@ -1,5 +1,5 @@
 // オーナーのセッションCookie（HMAC署名、ステートレス）。
-import type { Env } from "../shared/env";
+import type { Env } from "../env";
 import { hmacHex, safeEqual } from "./crypto";
 
 const SESSION_COOKIE = "chait_session";

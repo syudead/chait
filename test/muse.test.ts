@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { SELF, env, runDurableObjectAlarm } from "cloudflare:test";
-import { room } from "../src/room";
-import { Handshake, concat, keyPair, type Cipher } from "../src/muse/noise";
-import { ControlReader, controlMessage, decode, encode, split } from "../src/muse/wire";
+import { room } from "../src/workspace/room";
+import { Handshake, concat, keyPair, type Cipher } from "../src/notify/muse/noise";
+import { ControlReader, controlMessage, decode, encode, split } from "../src/notify/muse/wire";
 
 const BASE = "http://localhost";
 const pairing = { nodeId: "gadget-0a1b2c", sdkToken: "mgst_test", refreshToken: "hatch_refresh:r0" };
