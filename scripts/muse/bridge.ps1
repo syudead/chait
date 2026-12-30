@@ -116,7 +116,9 @@ public class MuseBridge
 
     public void Close()
     {
-        if (provider != null) provider.StopAdvertising();
+        if (provider == null) return;      // 2回止めるとエラーになる
+        provider.StopAdvertising();
+        provider = null;
     }
 }
 '@
