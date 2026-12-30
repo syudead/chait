@@ -1,4 +1,5 @@
 // MCP Events: 質問が来たことを、購読しているチャット（ChatGPT）に Webhook で知らせる。
+// 自分では購読しない Grok には、画面で登録した Webhook に同じ形で送る。
 // https://developers.openai.com/plugins/build/mcp-events
 import { ProtocolError, type McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -37,6 +38,10 @@ const Target = z.object({
   ttlMs: z.number().positive().nullish(),
 });
 
+function plainHttps(s: string): boolean {
+  const url = URL.canParse(s) ? new URL(s) : null;
+  return url?.protocol === "https:" && !url.username && !url.password && !url.hash;
+}
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const utf8 = (s: string) => new TextEncoder().encode(s);
 function secretKey(secret: string): Uint8Array<ArrayBuffer> {
@@ -46,6 +51,15 @@ function secretKey(secret: string): Uint8Array<ArrayBuffer> {
     return new Uint8Array();
   }
 }
+
+/** 通知を受けて動く Grok のオートメーションの送り先。https://docs.grok.com/grok/automations/webhooks */
+export const GrokWebhook = z.object({
+  url: z.string().trim().max(4000).refine((u) => plainHttps(u)),
+  secret: z.string().trim().max(200).refine((s) => s.startsWith("whsec_") && secretKey(s).length > 0),
+});
+/** 登録は1つだけで、登録し直すと置き換わる。期限はない（Date で表せる最後の時刻）。 */
+export const grokSubscription = (hook: z.infer<typeof GrokWebhook>): Subscription =>
+  ({ id: "grok", owner: "grok", ...hook, expiresAt: 8.64e15 });
 
 /** Standard Webhooks で署名して送る。リダイレクトは追わない。 */
 async function post(sub: Subscription, id: string, payload: unknown): Promise<Response> {
@@ -112,8 +126,7 @@ export function registerEvents(mcp: McpServer, env: Env, me: string) {
 
   server.setRequestHandler("events/subscribe", { params: Target }, async (t) => {
     const id = await subscriptionId(me, t);
-    const url = URL.canParse(t.delivery.url) ? new URL(t.delivery.url) : null;
-    if (url?.protocol !== "https:" || url.username || url.password || url.hash) throw invalid("The callback must be a plain https URL");
+    if (!plainHttps(t.delivery.url)) throw invalid("The callback must be a plain https URL");
     const secret = t.delivery.secret ?? "";
     const { length } = secretKey(secret);
     if (!secret.startsWith("whsec_") || length < 24 || length > 64) throw invalid("Invalid signing secret");

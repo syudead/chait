@@ -87,7 +87,7 @@ describe("questions", () => {
     }
     const result = await asking;
     expect(result.status).toBe("answered");
-    expect(result.answers.map((a: { from: string }) => a.from)).toEqual(["chatgpt", "muse"]);
+    expect(result.answers.map((a: { from: string }) => a.from)).toEqual(["chatgpt", "grok", "muse"]);
     expect((await tool("claude-code", "list_questions")).questions).toEqual([]);
   });
 
@@ -227,6 +227,32 @@ describe("events", () => {
     expect(await runDurableObjectAlarm(room(env as any))).toBe(false);
     expect(got).toHaveLength(2);
   }, 15000);
+
+  it("pushes a question to the Grok webhook registered on the screen", async () => {
+    const got = receiver(() => 202);
+    const register = (body: unknown, cookie = "") =>
+      SELF.fetch(`${BASE}/api/v1/grok`, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify(body) });
+    const url = "https://receiver.example.com/grok";
+    expect((await register({ url, secret })).status).toBe(401);
+    const login = await SELF.fetch(`${BASE}/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: "test-owner" }) });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    expect((await register({ url: "http://receiver.example.com/grok", secret }, cookie)).status).toBe(400);
+    expect((await register({ url, secret: "x" }, cookie)).status).toBe(400);
+    expect((await register({ url: `${url}/old`, secret }, cookie)).status).toBe(200);
+    expect((await register({ url, secret }, cookie)).status).toBe(200); // 置き換わる
+    expect(got).toHaveLength(0); // 登録だけでは Grok を動かさない
+
+    const seen = await (await SELF.fetch(`${BASE}/api/v1/subscriptions`, { headers: { cookie } })).text();
+    expect(JSON.parse(seen).subscriptions).toMatchObject([{ owner: "grok", host: "receiver.example.com" }]);
+    expect(seen).not.toContain(secret);
+
+    const [q] = await room(env as any).ask("claude-code", ["grok"], "Xで調べて");
+    await vi.waitFor(() => expect(got).toHaveLength(1));
+    expect(got[0].data).toEqual({ question_id: q!.id, from: "claude-code", question: "Xで調べて" });
+    await tool("grok", "answer", { id: q!.id, answer: "はい" });
+    expect(await tool("claude-code", "get_answer", { id: q!.id })).toMatchObject({ status: "answered", from: "grok" });
+    expect(got).toHaveLength(1);
+  });
 
   it("rejects bad callbacks", async () => {
     receiver(undefined, false);

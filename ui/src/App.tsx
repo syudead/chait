@@ -45,6 +45,7 @@ export function App() {
   return (
     <main>
       {authed && <button className="logout" onClick={async () => { if ((await fetch("/logout", { method: "POST" }).catch(() => null))?.ok) { setItems([]); setAuthed(false); } }}>ログアウト</button>}
+      {authed && <GrokWebhook />}
       {items.length === 0 && <p className="meta">{authed ? "まだ質問はありません" : "読み込み中"}</p>}
       {items.map((q) => (
         <article key={q.id}>
@@ -57,6 +58,40 @@ export function App() {
         </article>
       ))}
     </main>
+  );
+}
+
+/** Grok のオートメーションの Webhook を登録する。署名の鍵は送るだけで、画面には出さない。 */
+function GrokWebhook() {
+  const [registered, setRegistered] = useState<boolean | null>(null);
+  const [url, setUrl] = useState("");
+  const [secret, setSecret] = useState("");
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    fetch("/api/v1/subscriptions").then(async (r) => {
+      if (!r.ok) return;
+      const { subscriptions } = (await r.json()) as { subscriptions: { owner: string }[] };
+      setRegistered(subscriptions.some((s) => s.owner === "grok"));
+    }).catch(() => {});
+  }, []);
+  return (
+    <details className="grok">
+      <summary>Grokへの通知{registered !== null && `（${registered ? "登録済み" : "未登録"}）`}</summary>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setErr("");
+          const r = await fetch("/api/v1/grok", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url, secret }) }).catch(() => null);
+          if (r?.ok) { setRegistered(true); setUrl(""); setSecret(""); }
+          else setErr(r?.status === 400 ? "URLかSigning secretの形式が違います" : "登録できませんでした");
+        }}
+      >
+        <label>Webhook URL <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" required /></label>
+        <label>Signing secret <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="whsec_" autoComplete="off" required /></label>
+        <button>{registered ? "登録し直す" : "登録する"}</button>
+        {err && <p className="err">{err}</p>}
+      </form>
+    </details>
   );
 }
 

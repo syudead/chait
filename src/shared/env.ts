@@ -29,6 +29,7 @@ export interface Question {
 export const ANSWERERS = {
   chatgpt: "GPT (ChatGPT) with live web search. Can read Reddit, which Claude cannot open.",
   "claude-code": "Claude with web search and web fetch. Cannot open Reddit.",
+  grok: "Grok (xAI) with live web search and X search. Can read posts on X (Twitter).",
   muse: "Muse (Meta's personal agent) with web search. An answer can take several minutes.",
 } as const;
 export type Answerer = keyof typeof ANSWERERS;

@@ -1,12 +1,13 @@
 // Worker の入口。
 // - /mcp: OAuth アクセストークン（同意画面でオーナーが付けたエージェント名が props に入る）
-// - /api/v1/*: オーナーのCookie（画面用の閲覧と、Muse への登録の保存）
+// - /api/v1/*: オーナーのCookie（画面用の閲覧と、Muse と Grok への通知の登録）
 // - /authorize, /login: auth/routes.ts。/token, /register, /.well-known/* は OAuthProvider が処理。
 import { Hono } from "hono";
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import type { Env } from "./shared/env";
 import { authRoutes, type WorkerEnv } from "./auth/routes";
 import { isOwner } from "./auth/session";
+import { GrokWebhook, grokSubscription } from "./mcp/events";
 import { handleMcp } from "./mcp/server";
 import { Pairing } from "./muse/push";
 import { room } from "./room";
@@ -27,6 +28,14 @@ api.post("/muse", async (c) => {
   if (!pairing.success) return c.json({ error: "invalid pairing" }, 400);
   const problem = await room(c.env).pairMuse(pairing.data);
   return problem ? c.json({ error: problem }, 502) : c.json({ ok: true });
+});
+/** 画面から Grok のオートメーションの Webhook を登録する。試しに送ると Grok が動いてしまうので、ここでは送らない。 */
+api.post("/grok", async (c) => {
+  if (!c.req.header("content-type")?.includes("application/json")) return c.json({ error: "send JSON" }, 415);
+  const hook = GrokWebhook.safeParse(await c.req.json().catch(() => null));
+  if (!hook.success) return c.json({ error: "invalid webhook" }, 400);
+  await room(c.env).subscribe(grokSubscription(hook.data));
+  return c.json({ ok: true });
 });
 api.get("/stream", (c) => room(c.env).fetch(c.req.raw));
 
