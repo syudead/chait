@@ -34,7 +34,7 @@ ChatGPT のチャットで `question.asked` を購読しておくと、質問が
 3. 質問が来たらすぐ知らせるには、chait を Muse アプリに端末として登録する。Bluetooth のある Windows の PC で、1回だけ行う。
    1. [SDK トークン](https://gadgets.muse.ai/settings/sdk-tokens)をユーザー環境変数 `MUSE_SDK_TOKEN` に保存する（[規約](https://gadgets.muse.ai/sdk-terms)では、個人の非商用に限る）。
    2. Muse アプリの設定 > デバイス > 開発者モードで「Allow community devices」をオンにする。
-   3. chait のフォルダで `.\scripts\muse\pair.ps1` を実行し、案内が出たら Muse アプリで端末を追加する。
+   3. chait のフォルダで `.\scripts\muse\pair.ps1` を実行し、管理者の許可を求められたら「はい」を選び、案内が出たら Muse アプリで `MuseGadget-chait` を追加する。登録の間だけ PC の Bluetooth の名前を変えるので、始めと終わりに Bluetooth の機器が数秒切れる。
 
 通知は、公式の [Muse Gadget SDK](https://github.com/meta/muse-gadget-sdk) と同じ手順で、サーバーから専用のサイドチャットに送る。PC側の常駐は不要。
 - 通知に質問の本文は載せない。Muse は `list_questions` で読んで `answer` で返す。

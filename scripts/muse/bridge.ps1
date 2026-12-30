@@ -1,5 +1,5 @@
 ﻿# Muse アプリへの登録に使う Bluetooth を、この PC で受け持つ部品。pair.ps1 が読み込む。
-# https://github.com/syudead/home-assistant の voice/bridge.ps1 と同じもの。
+# https://github.com/syudead/home-assistant の voice/bridge.ps1 を元にしたもの。
 # Windows PowerShell 5.1 でだけ動く。
 
 $source = @'
@@ -75,6 +75,10 @@ public class MuseBridge
         options.IsConnectable = true;
         options.IsDiscoverable = true;
         provider.StartAdvertising(options);
+        // ほかのアプリの広告に場所を取られていると、エラーにならずに止まる
+        for (int i = 0; i < 50 && provider.AdvertisementStatus != GattServiceProviderAdvertisementStatus.Started; i++) Thread.Sleep(100);
+        if (provider.AdvertisementStatus != GattServiceProviderAdvertisementStatus.Started)
+            throw new Exception("Bluetooth の広告を出せません: " + provider.AdvertisementStatus);
     }
 
     void OnWrite(GattLocalCharacteristic sender, GattWriteRequestedEventArgs args)
@@ -155,7 +159,7 @@ function Invoke-MusePairing {
                 'token?' { $toDevice.WriteLine($Token); $toDevice.Flush() }
                 'name' {
                     $bridge.Advertise()
-                    Write-Host "Muse アプリで端末の追加を開き、$value(または $env:COMPUTERNAME)を選んでください(10分以内)"
+                    Write-Host "Muse アプリで端末の追加を開き、$MuseName を選んでください(10分以内)"
                 }
                 'tx' { $bridge.Notify($value) }
                 'disconnect' { }   # アプリが自分で切る

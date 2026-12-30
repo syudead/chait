@@ -1,7 +1,9 @@
 ﻿# chait を Muse アプリに端末として登録し、質問が来たらすぐ Muse に知らせられるようにする。最初に1回だけ実行する。
-# Windows の Bluetooth を使う。登録の内容は chait のサーバーに渡し、この PC には残さない。
+# Windows の Bluetooth を使い、登録の間だけその名前を変える(name.ps1。管理者の許可が要り、Bluetooth の機器が数秒切れる)。
+# 登録の内容は chait のサーバーに渡し、この PC には残さない。
 param([string]$Url = 'https://chait.syudead.workers.dev')
 $ErrorActionPreference = 'Stop'
+$MuseName = 'MuseGadget-chait'
 $ProgressPreference = 'SilentlyContinue'
 
 # Windows の Bluetooth の API は、標準の Windows PowerShell(5.1)からしか直接使えない
@@ -27,10 +29,6 @@ if (-not $owner) {
     $typed = Read-Host 'chait の OWNER_TOKEN' -AsSecureString
     $owner = (New-Object Net.NetworkCredential '', $typed).Password
 }
-
-. "$PSScriptRoot\bridge.ps1"
-$problem = [MuseBridge]::Problem()
-if ($problem) { throw "登録できません: $problem" }
 
 $root = "$env:LOCALAPPDATA\chait\muse"
 $python = "$root\python\python.exe"
@@ -67,6 +65,20 @@ if (-not (Test-Path "$root\ready-$sdk")) {
         '58f0dcfa7be9d213af2b583887746f9e913f1bd2f7e22f59335491508b6cbb34'
     Set-Content "$root\ready-$sdk" ''
 }
+
+. "$PSScriptRoot\bridge.ps1"
+$problem = [MuseBridge]::Problem()
+if ($problem) { throw "登録できません: $problem" }
+
+$ready = "$root\name.txt"
+Remove-Item $ready -ErrorAction SilentlyContinue
+Write-Host '管理者の許可を求める画面が出たら「はい」を選んでください'
+Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList `
+    "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\name.ps1`" -Name $MuseName -ParentId $PID -Ready `"$ready`""
+for ($i = 0; -not (Test-Path $ready) -and $i -lt 60; $i++) { Start-Sleep 1 }
+Start-Sleep 1
+$state = if (Test-Path $ready) { (Get-Content $ready -Raw -Encoding UTF8).Trim() } else { '時間切れ' }
+if ($state -ne 'ok') { throw "Bluetooth の名前を変えられませんでした: $state" }
 
 $info = New-Object Diagnostics.ProcessStartInfo $python, "`"$PSScriptRoot\pair.py`" $Url"
 $ok = Invoke-MusePairing $info $token -Done 'result paired' -Prepare { param($to) $to.WriteLine($token); $to.WriteLine($owner) }
