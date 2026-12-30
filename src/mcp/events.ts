@@ -2,6 +2,7 @@
 // https://developers.openai.com/plugins/build/mcp-events
 import { ProtocolError, type McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { toHex } from "../auth/crypto";
 import type { Env, Question } from "../shared/env";
 import { room } from "../room";
 
@@ -101,7 +102,7 @@ async function subscriptionId(owner: string, t: z.infer<typeof Target>): Promise
   if (t.name !== EVENT) throw invalid(`Unknown event ${t.name}`);
   if (Object.keys(t.arguments ?? {}).length) throw invalid(`${EVENT} takes no arguments`);
   const hash = await crypto.subtle.digest("SHA-256", utf8(JSON.stringify([owner, t.delivery.url, EVENT])));
-  return `sub_${[...new Uint8Array(hash)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  return `sub_${toHex(hash.slice(0, 16))}`;
 }
 
 export function registerEvents(mcp: McpServer, env: Env, me: string) {

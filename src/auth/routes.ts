@@ -1,8 +1,8 @@
 // オーナーログイン（POST /login, /logout）と OAuth 同意画面（/authorize）。
 import { Hono } from "hono";
 import { AuthorizationError, CimdFetchError, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
-import type { Env } from "../shared/env";
-import { checkOwnerToken, clearSessionCookie, createSessionCookie, readOwnerSession } from "./session";
+import { ANSWERERS, type Env } from "../shared/env";
+import { checkOwnerToken, clearSessionCookie, createSessionCookie, isOwner } from "./session";
 
 /** OAuthProvider が defaultHandler 呼び出し前に env.OAUTH_PROVIDER を入れる。 */
 export type WorkerEnv = Env & { OAUTH_PROVIDER?: OAuthHelpers };
@@ -13,7 +13,13 @@ export const authRoutes = new Hono<AppEnv>();
 const esc = (v: string) => v.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 const isSecure = (req: Request) => new URL(req.url).protocol === "https:";
 /** 同一オリジンの相対パスだけ許す（オープンリダイレクト防止）。 */
-const safeNext = (n: unknown) => (typeof n === "string" && n.startsWith("/") && !n.startsWith("//") && !n.startsWith("/\\") ? n : "/");
+const safeNext = (n: unknown) => {
+  // ブラウザと同じ規則で読んでから比べる（"/<タブ>/example.com" なども外部とみなせる）
+  const base = "http://chait.invalid";
+  const url = typeof n === "string" && URL.canParse(n, base) ? new URL(n, base) : null;
+  // "/.//example.com" は同じオリジンでも、パスだけにすると外部を指す
+  return url?.origin === base && !url.pathname.startsWith("//") ? url.pathname + url.search : "/";
+};
 
 const HTML_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
@@ -28,7 +34,7 @@ const page = (title: string, body: string, status = 200) =>
     { status, headers: HTML_HEADERS },
   );
 
-function loginForm(next: string, error?: string) {
+function loginForm(next: string, error?: string, status = 200) {
   return page(
     "Sign in",
     `<h1>Owner sign-in</h1>${error ? `<p style="color:#b00">${esc(error)}</p>` : ""}
@@ -36,7 +42,7 @@ function loginForm(next: string, error?: string) {
 <input type="hidden" name="next" value="${esc(next)}">
 <label>Owner token <input type="password" name="token" autocomplete="current-password" required></label>
 <button type="submit">Sign in</button></form>`,
-    error ? 401 : 200,
+    status,
   );
 }
 
@@ -49,7 +55,7 @@ authRoutes.post("/login", async (c) => {
   let token: unknown;
   let next = "/";
   if (isForm) {
-    const f = await c.req.formData();
+    const f = await c.req.formData().catch(() => new FormData());
     token = f.get("token");
     next = safeNext(f.get("next"));
   } else {
@@ -59,8 +65,13 @@ authRoutes.post("/login", async (c) => {
       token = undefined;
     }
   }
+  const { success } = await c.env.LOGIN_LIMIT.limit({ key: c.req.header("CF-Connecting-IP") ?? "unknown" });
+  if (!success) {
+    if (isForm) return loginForm(next, "Too many attempts. Wait a minute and try again.", 429);
+    return c.json({ error: { code: "rate_limited", message: "too many attempts" } }, 429);
+  }
   if (!(await checkOwnerToken(c.env, token))) {
-    if (isForm) return loginForm(next, "Invalid token");
+    if (isForm) return loginForm(next, "Invalid token", 401);
     return c.json({ error: { code: "unauthorized", message: "invalid token" } }, 401);
   }
   const cookie = await createSessionCookie(c.env, isSecure(c.req.raw));
@@ -83,7 +94,7 @@ function oauthError(e: unknown): Response {
 }
 
 authRoutes.get("/authorize", async (c) => {
-  if (!(await readOwnerSession(c.env, c.req.raw))) {
+  if (!(await isOwner(c.env, c.req.raw))) {
     const u = new URL(c.req.url);
     return c.redirect(`/login?next=${encodeURIComponent(u.pathname + u.search)}`, 302);
   }
@@ -92,13 +103,16 @@ authRoutes.get("/authorize", async (c) => {
     const req = await oauth.parseAuthRequest(c.req.raw);
     const details = await oauth.describeConsent(req);
     const consent = await oauth.beginConsent(req);
+    const names = Object.keys(ANSWERERS);
     const body = `<h1>Connect ${esc(details.clientName)}</h1>
 <p>${details.clientDomain ? `Published by <strong>${esc(details.clientDomain)}</strong>.` : "This app registered itself; its name is not verified."}
 Access will be sent to <strong>${esc(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback ? "<p><strong>This sends access to an app on your computer.</strong> Continue only if you just started signing in from it.</p>" : ""}
 <form method="post" action="/authorize">
 <input type="hidden" name="handle" value="${esc(consent.handle)}">
-<label>Agent name <input name="name" maxlength="40" value="${esc(details.clientName.slice(0, 40).toLowerCase())}" required></label>
+<label>Agent name <input name="name" maxlength="40" list="agents" value="${esc(details.clientName.slice(0, 40).toLowerCase())}" required></label>
+<datalist id="agents">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
+<p>To receive questions, the name must be exactly one of: ${names.map((n) => `<strong>${esc(n)}</strong>`).join(", ")}. With any other name the agent can only ask.</p>
 <button name="decision" value="approve">Allow</button>
 <button name="decision" value="deny">Deny</button></form>`;
     const res = page("Authorize", body);
@@ -113,7 +127,7 @@ ${details.redirectIsLoopback ? "<p><strong>This sends access to an app on your c
 });
 
 authRoutes.post("/authorize", async (c) => {
-  if (!(await readOwnerSession(c.env, c.req.raw))) return page("Sign-in required", "<h1>Sign-in required</h1>", 401);
+  if (!(await isOwner(c.env, c.req.raw))) return page("Sign-in required", "<h1>Sign-in required</h1>", 401);
   const oauth = c.env.OAUTH_PROVIDER!;
   try {
     const form = await c.req.formData();

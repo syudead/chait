@@ -1,8 +1,8 @@
-// 担当: api。オーナーのセッションCookie（HMAC署名、ステートレス）。
+// オーナーのセッションCookie（HMAC署名、ステートレス）。
 import type { Env } from "../shared/env";
 import { hmacHex, safeEqual } from "./crypto";
 
-export const SESSION_COOKIE = "chait_session";
+const SESSION_COOKIE = "chait_session";
 const SESSION_TTL_SECONDS = 7 * 24 * 3600;
 
 export async function createSessionCookie(env: Env, secure: boolean): Promise<string> {
@@ -27,19 +27,19 @@ function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
-/** 有効なオーナーセッションなら ownerId（"owner"）を返す。 */
-export async function readOwnerSession(env: Env, request: Request): Promise<string | null> {
-  if (!env.SESSION_SECRET) return null;
+/** 有効なオーナーのセッションか。 */
+export async function isOwner(env: Env, request: Request): Promise<boolean> {
+  if (!env.SESSION_SECRET) return false;
   const v = readCookie(request, SESSION_COOKIE);
-  if (!v) return null;
+  if (!v) return false;
   const parts = v.split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) return false;
   const [who, expStr, sig] = parts as [string, string, string];
-  if (who !== "owner") return null;
+  if (who !== "owner") return false;
   const exp = Number(expStr);
-  if (!Number.isFinite(exp) || exp < Date.now() / 1000) return null;
+  if (!Number.isFinite(exp) || exp < Date.now() / 1000) return false;
   const expected = await hmacHex(env.SESSION_SECRET, `${who}.${expStr}`);
-  return (await safeEqual(sig, expected)) ? "owner" : null;
+  return safeEqual(sig, expected);
 }
 
 export async function checkOwnerToken(env: Env, token: unknown): Promise<boolean> {

@@ -1,37 +1,51 @@
 import { useEffect, useState } from "react";
 import type { Question } from "../../src/shared/env";
 
+/** 同じ質問は後のものを残し、新しい順に並べる。 */
+const merged = (...lists: Question[][]) =>
+  [...new Map(lists.flat().map((q) => [q.id, q])).values()].sort((a, b) => b.id - a.id);
+
 export function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [items, setItems] = useState<Question[]>([]);
+  const signedOut = authed === false;
 
   useEffect(() => {
-    if (authed === false) return;
+    if (signedOut) return;
     let ws: WebSocket | undefined;
     let closed = false;
     let retry: number | undefined;
-    const merge = (list: Question[]) =>
-      setItems((cur) => [...new Map([...cur, ...list].map((q) => [q.id, q])).values()].sort((a, b) => b.id - a.id));
-    const connect = async () => {
+    const load = async () => {
       const r = await fetch("/api/v1/questions").catch(() => null);
-      if (closed) return;
-      if (r?.status === 401) { setAuthed(false); return; }
-      if (!r?.ok) { retry = window.setTimeout(connect, 2000); return; }
+      if (closed) return false;
+      if (r?.status === 401) { closed = true; setAuthed(false); return false; }
+      if (!r?.ok) return false;
+      const { questions } = (await r.json()) as { questions: Question[] };
+      if (closed) return false;
+      // 読み込み中に届いた変化のほうが新しい
+      setItems((cur) => merged(questions, cur.filter((q) => q.answer !== null || !questions.some((n) => n.id === q.id))));
       setAuthed(true);
-      merge(((await r.json()) as { questions: Question[] }).questions);
+      return true;
+    };
+    const connect = async () => {
+      const ok = await load().catch(() => false); // ログインが要るかもここで分かる
       if (closed) return;
+      if (!ok) { retry = window.setTimeout(connect, 2000); return; }
       ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/stream`);
-      ws.onmessage = (e) => merge([JSON.parse(String(e.data)) as Question]);
+      ws.onmessage = (e) => { const q = JSON.parse(String(e.data)) as Question; setItems((cur) => merged(cur, [q])); };
+      // つながるまでの間の変化を取りこぼさないよう、もう一度読む
+      ws.onopen = async () => { if (!(await load().catch(() => false))) ws?.close(); };
       ws.onclose = () => { if (!closed) retry = window.setTimeout(connect, 2000); };
     };
     connect();
     return () => { closed = true; clearTimeout(retry); ws?.close(); };
-  }, [authed === false]);
+  }, [signedOut]);
 
-  if (authed === false) return <Login onDone={() => setAuthed(null)} />;
+  if (signedOut) return <Login onDone={() => setAuthed(null)} />;
   return (
     <main>
-      {items.length === 0 && <p className="meta">まだ質問はありません</p>}
+      {authed && <button className="logout" onClick={async () => { if ((await fetch("/logout", { method: "POST" }).catch(() => null))?.ok) { setItems([]); setAuthed(false); } }}>ログアウト</button>}
+      {items.length === 0 && <p className="meta">{authed ? "まだ質問はありません" : "読み込み中"}</p>}
       {items.map((q) => (
         <article key={q.id}>
           <div className="meta"><b>{q.asker}</b> → <b>{q.answerer}</b> <time>{new Date(q.askedAt).toLocaleString()}</time></div>
@@ -54,8 +68,11 @@ function Login({ onDone }: { onDone: () => void }) {
       className="login"
       onSubmit={async (e) => {
         e.preventDefault();
-        const r = await fetch("/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) });
-        r.ok ? onDone() : setErr("トークンが違います");
+        const r = await fetch("/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) }).catch(() => null);
+        if (r?.ok) onDone();
+        else if (r?.status === 401) setErr("トークンが違います");
+        else if (r?.status === 429) setErr("試行が多すぎます。1分ほど待ってください");
+        else setErr("サーバーにつながりません");
       }}
     >
       <h1>chait</h1>

@@ -1,14 +1,20 @@
 // 質問と回答を1行ずつ保存し、変化を WebSocket に流し、新しい質問を購読者に知らせる Durable Object（SQLite）。
 import { DurableObject } from "cloudflare:workers";
+import type { z } from "zod";
 import type { Env, Question } from "../shared/env";
 import { sendQuestion, type Subscription } from "../mcp/events";
 import { Unpaired, findVm, notifyMuse, type Device, type Pairing, type Store } from "../muse/push";
-import type { z } from "zod";
 
 /** 通知に失敗したときの再送間隔（秒）。使い切ったらあきらめる。 */
 const RETRY = [5, 20, 80, 320];
+/** 送っている途中で Durable Object が落ちたときに、送り直すまでの時間。 */
+const SENDING_MS = 120_000;
 /** deliveries での Muse の名前。Webhook の購読ではないので subscriptions には載らない。 */
 const MUSE = "muse";
+
+type Delivery = { question: number; subscription: string; attempts: number };
+/** done: 済んだか、送り直しても無駄。retry: 送り直す。gone: 相手が購読をやめた。 */
+type Delivered = "done" | "retry" | "gone";
 
 type Row = {
   id: number; asker: string; answerer: string; question: string;
@@ -21,6 +27,10 @@ const toQuestion = (r: Row): Question => ({
 
 export class WorkspaceDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  /** 回答を待っている wait() を起こす関数。 */
+  private waiters = new Set<() => void>();
+  /** いま送っている通知（質問と送り先の組）。 */
+  private sending = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -45,7 +55,9 @@ export class WorkspaceDO extends DurableObject<Env> {
         .one());
       this.sql.exec(`INSERT INTO deliveries (question, subscription, due) SELECT ?, id, ? FROM subscriptions WHERE owner = ? AND expiresAt > ?`,
         q.id, Date.now(), answerer, Date.now());
-      if (answerer === "muse" && this.muse.get()) this.sql.exec(`INSERT INTO deliveries (question, subscription, due) VALUES (?, ?, ?)`, q.id, MUSE, Date.now());
+      if (answerer === MUSE && this.muse.get()) {
+        this.sql.exec(`INSERT INTO deliveries (question, subscription, due) VALUES (?, ?, ?)`, q.id, MUSE, Date.now());
+      }
       return q;
     });
     await this.schedule();
@@ -63,6 +75,7 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   subscribe(s: Subscription) {
+    this.sql.exec(`DELETE FROM subscriptions WHERE expiresAt <= ?`, Date.now());
     this.sql.exec(`INSERT OR REPLACE INTO subscriptions (id, owner, url, secret, expiresAt) VALUES (?, ?, ?, ?, ?)`, s.id, s.owner, s.url, s.secret, s.expiresAt);
   }
 
@@ -97,45 +110,72 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
   }
 
-  /** Muse に知らせ、Webhook の応答と同じ数字にする（0 は送り直す）。 */
-  private async pushMuse(question: number): Promise<number> {
-    const paired = this.muse.get()?.nodeId;
+  private async pushMuse(question: number): Promise<Delivered> {
     // 同時にトークンを更新すると登録が無効になりうるので、1件ずつ送る
-    const sending = this.museTurn.then(() => notifyMuse(this.muse, question));
-    this.museTurn = sending;
-    const outcome = await sending;
-    console.log(`question ${question}: muse ${outcome}`);
-    if (outcome === "unpaired" && this.muse.get()?.nodeId === paired) {
-      console.error("muse: 登録が無効です。scripts/muse/pair.ps1 で登録し直してください");
-      this.ctx.storage.kv.delete(MUSE);
-    }
-    return outcome === "not_sent" ? 0 : 200;
+    const turn = this.museTurn.then(async (): Promise<Delivered> => {
+      const paired = this.muse.get()?.nodeId;
+      const outcome = await notifyMuse(this.muse, question);
+      console.log(`question ${question}: muse ${outcome}`);
+      if (outcome === "unpaired" && paired && this.muse.get()?.nodeId === paired) {
+        console.error("muse: 登録が無効です。scripts/muse/pair.ps1 で登録し直してください");
+        this.ctx.storage.kv.delete(MUSE);
+      }
+      return outcome === "not_sent" ? "retry" : "done";
+    });
+    this.museTurn = turn.catch(() => {});
+    return turn;
+  }
+
+  private async pushWebhook(sub: Subscription, q: Question): Promise<Delivered> {
+    const status = await sendQuestion(sub, q);
+    console.log(`question ${q.id}: webhook HTTP ${status}`);
+    if (status === 410) return "gone";
+    if (status === 413) console.error(`question ${q.id}: too large for the webhook`);
+    return (status >= 200 && status < 300) || status === 413 ? "done" : "retry";
   }
 
   private async schedule() {
     const { due } = this.sql.exec<{ due: number | null }>(`SELECT MIN(due) AS due FROM deliveries`).one();
-    if (due !== null) await this.ctx.storage.setAlarm(due);
+    if (due === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(due);
   }
 
-  /** 期限の来た通知を送る。回答済み・購読切れは送らずに捨てる。 */
+  /** 期限の来た通知を送り始める。遅い相手がほかの相手への通知を止めないよう、終わりは待たない。 */
   async alarm() {
     const now = Date.now();
-    const due = this.sql.exec<{ question: number; subscription: string; attempts: number }>(`SELECT * FROM deliveries WHERE due <= ?`, now).toArray();
-    await Promise.all(due.map(async (d) => {
-      const q = this.sql.exec<Row>(`SELECT * FROM questions WHERE id = ? AND answer IS NULL`, d.question).toArray()[0];
-      const sub = this.sql.exec<Subscription & Record<string, SqlStorageValue>>(`SELECT * FROM subscriptions WHERE id = ? AND expiresAt > ?`, d.subscription, now).toArray()[0];
-      const status = q && d.subscription === MUSE ? await this.pushMuse(q.id) : q && sub ? await sendQuestion(sub, toQuestion(q)) : 200;
-      console.log(`question ${d.question}: push HTTP ${status}`);
-      if (status === 410) return this.unsubscribe(d.subscription);
-      const wait = RETRY[d.attempts];
-      if ((status >= 200 && status < 300) || status === 413 || wait === undefined) {
-        if (status < 200 || status >= 300) console.error(`question ${d.question}: notification failed (HTTP ${status})`);
-        this.sql.exec(`DELETE FROM deliveries WHERE question = ? AND subscription = ?`, d.question, d.subscription);
-      } else {
-        this.sql.exec(`UPDATE deliveries SET attempts = attempts + 1, due = ? WHERE question = ? AND subscription = ?`, Date.now() + wait * 1000, d.question, d.subscription);
-      }
-    }));
+    for (const d of this.sql.exec<Delivery>(`SELECT question, subscription, attempts FROM deliveries WHERE due <= ?`, now).toArray()) {
+      this.sql.exec(`UPDATE deliveries SET due = ? WHERE question = ? AND subscription = ?`, now + SENDING_MS, d.question, d.subscription);
+      const key = `${d.question} ${d.subscription}`;
+      if (this.sending.has(key)) continue;
+      this.sending.add(key);
+      this.ctx.waitUntil(this.deliver(d).finally(() => this.sending.delete(key)));
+    }
     await this.schedule();
+  }
+
+  private async deliver(d: Delivery) {
+    const result = await this.push(d).catch((e: unknown): Delivered => {
+      console.error(`question ${d.question}: ${e instanceof Error ? e.message : e}`);
+      return "retry";
+    });
+    const wait = RETRY[d.attempts];
+    if (result === "gone") this.unsubscribe(d.subscription);
+    else if (result === "retry" && wait !== undefined) {
+      this.sql.exec(`UPDATE deliveries SET attempts = attempts + 1, due = ? WHERE question = ? AND subscription = ?`, Date.now() + wait * 1000, d.question, d.subscription);
+    } else {
+      if (result === "retry") console.error(`question ${d.question}: gave up notifying ${d.subscription}`);
+      this.sql.exec(`DELETE FROM deliveries WHERE question = ? AND subscription = ?`, d.question, d.subscription);
+    }
+    await this.schedule();
+  }
+
+  /** 回答済み・購読切れは送らずに済んだことにする。 */
+  private async push(d: Delivery): Promise<Delivered> {
+    const q = this.sql.exec<Row>(`SELECT * FROM questions WHERE id = ? AND answer IS NULL`, d.question).toArray()[0];
+    if (!q) return "done";
+    if (d.subscription === MUSE) return this.pushMuse(q.id);
+    const sub = this.sql.exec<Subscription & Record<string, SqlStorageValue>>(`SELECT * FROM subscriptions WHERE id = ? AND expiresAt > ?`, d.subscription, Date.now()).toArray()[0];
+    return sub ? this.pushWebhook(sub, toQuestion(q)) : "done";
   }
 
   /** 宛先の本人が、未回答の質問に1回だけ答えられる。それ以外は null。 */
@@ -144,7 +184,10 @@ export class WorkspaceDO extends DurableObject<Env> {
       .exec<Row>(`UPDATE questions SET answer = ?, answered_at = ? WHERE id = ? AND answerer = ? AND answer IS NULL RETURNING *`,
         answer, new Date().toISOString(), id, answerer)
       .toArray()[0];
-    return row ? this.changed(row) : null;
+    if (!row) return null;
+    const answered = this.changed(row);
+    for (const wake of this.waiters) wake();
+    return answered;
   }
 
   /** 質問した本人だけが取れる。取れないものは結果に含めない。 */
@@ -152,9 +195,24 @@ export class WorkspaceDO extends DurableObject<Env> {
     return ids.flatMap((id) => this.sql.exec<Row>(`SELECT * FROM questions WHERE id = ? AND asker = ?`, id, asker).toArray().map(toQuestion));
   }
 
-  /** answerer 宛ての未回答の質問（古い順）。 */
+  /** 全部に回答がそろうか ms たつまで待ってから、get と同じものを返す。 */
+  async wait(ids: number[], asker: string, ms: number): Promise<Question[]> {
+    const until = Date.now() + ms;
+    for (;;) {
+      const questions = this.get(ids, asker);
+      const left = until - Date.now();
+      if (left <= 0 || questions.length < ids.length || questions.every((q) => q.answer !== null)) return questions;
+      await new Promise<void>((resolve) => {
+        const wake = () => { clearTimeout(timer); this.waiters.delete(wake); resolve(); };
+        const timer = setTimeout(wake, left);
+        this.waiters.add(wake);
+      });
+    }
+  }
+
+  /** answerer 宛ての未回答の質問。新しい20件を古い順に返す（答えられない古い質問がたまっても、新しい質問が隠れない）。 */
   pending(answerer: string): Question[] {
-    return this.sql.exec<Row>(`SELECT * FROM questions WHERE answerer = ? AND answer IS NULL ORDER BY id LIMIT 20`, answerer).toArray().map(toQuestion);
+    return this.sql.exec<Row>(`SELECT * FROM (SELECT * FROM questions WHERE answerer = ? AND answer IS NULL ORDER BY id DESC LIMIT 20) ORDER BY id`, answerer).toArray().map(toQuestion);
   }
 
   /** 画面用。直近100件（古い順）。 */

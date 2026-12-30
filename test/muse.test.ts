@@ -14,6 +14,9 @@ class FakeMuse {
   asleep = false;
   chatStatus = 200;
   gone = new Set<string>();
+  /** これが解決するまで /fetch_vms が返事をしない */
+  stall: Promise<void> = Promise.resolve();
+  webhooks: string[] = [];
   calls: string[] = [];
   chats: { message: string; session_id: string; device_id: string }[] = [];
   registered: any;
@@ -28,7 +31,12 @@ class FakeMuse {
       this.refresh++;
       return Response.json({ payload: { access_token: `a${this.refresh}`, refresh_token: `r${this.refresh}` } });
     }
+    if (url.host === "receiver.example.com") {
+      this.webhooks.push(JSON.parse(init.body).data.question);
+      return new Response(null, { status: 200 });
+    }
     if (url.pathname === "/fetch_vms") {
+      await this.stall;
       if (auth !== `Bearer a${this.refresh}`) return new Response(null, { status: 401 });
       return Response.json({ vm_list: [{ vm_id: "vm-other", vm_auth_token: "x" }, { vm_id: "vm-1", vm_auth_token: "v1", default: true }] });
     }
@@ -164,6 +172,23 @@ describe("muse", () => {
     await vi.waitFor(() => expect(muse.chats).toHaveLength(3));
     expect(muse.chats[1]!.session_id).toBe(muse.chats[0]!.session_id);
     expect(muse.chats[2]!.session_id).not.toBe(muse.chats[0]!.session_id);
+  });
+
+  it("does not hold up other agents while Muse is slow", async () => {
+    await pair();
+    await room(env as any).subscribe({ id: "s", owner: "chatgpt", url: "https://receiver.example.com/", secret: `whsec_${btoa("k".repeat(32))}`, expiresAt: Date.now() + 60_000 });
+    let release = () => {};
+    muse.stall = new Promise((r) => (release = r));
+    const before = muse.calls.length;
+    await ask("muse");
+    await vi.waitFor(() => expect(muse.calls.length).toBeGreaterThan(before));
+    await room(env as any).ask("claude", ["chatgpt"], "待たされない");
+    await vi.waitFor(() => expect(muse.webhooks).toEqual(["待たされない"]));
+    await alarm(); // 送っている途中のものを重ねて送らない
+    expect(muse.chats).toHaveLength(0);
+    release();
+    await vi.waitFor(async () => expect(await alarm()).toBe(false));
+    expect(muse.chats).toHaveLength(1);
   });
 
   it("does not repeat a message that may have arrived", async () => {

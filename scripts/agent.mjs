@@ -6,7 +6,7 @@
 // CHAIT_URL が認証ありなら、初回だけブラウザが開く（oauth.mjs）。
 // 環境変数: CHAIT_URL, CODEX_BIN, CHAIT_NO_BROWSER
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -45,6 +45,7 @@ const commands = {
 
 function run(prompt) {
   const [bin, args] = commands[kind]();
+  rmSync(outFile, { force: true }); // 前の質問の回答を返さない
   return new Promise((resolve, reject) => {
     const p = spawn(bin, args, { cwd, timeout: 300_000 });
     let out = "", err = "";
@@ -74,7 +75,10 @@ async function tool(tool, args = {}) {
     r = await post();
   }
   if (!r.ok) throw new Error(`chait: HTTP ${r.status}`);
-  const { result } = JSON.parse((await r.text()).split("\n").find((l) => l.startsWith("data:")).slice(5));
+  const text = await r.text();
+  const line = text.split("\n").find((l) => l.startsWith("data:"));
+  const { result, error } = JSON.parse(line ? line.slice(5) : text);
+  if (error) throw new Error(`chait: ${error.message}`);
   if (result.isError) throw new Error(result.content[0].text);
   return JSON.parse(result.content[0].text);
 }
@@ -96,8 +100,11 @@ for (;;) {
     }
     for (const q of questions) {
       log(`#${q.id} ${q.from}: ${q.question}`);
-      const answer = await run(prompt(q)).catch((e) => `回答できませんでした（${e.message}）`);
-      await tool("answer", { id: q.id, answer: answer.slice(0, 40000) || "回答できませんでした（出力が空）" });
+      const answer = await run(prompt(q)).catch((e) => {
+        log(`#${q.id} 失敗: ${e.message}`); // CLI の出力には手元の情報が混ざりうるので、相手には送らない
+        return "";
+      }) || "回答できませんでした（回答役のプログラムが失敗しました）";
+      await tool("answer", { id: q.id, answer: answer.slice(0, 40000) });
       log(`#${q.id} 回答しました（${answer.length}文字）`);
     }
   } catch (e) {

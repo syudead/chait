@@ -117,6 +117,27 @@ describe("questions", () => {
     } finally {
       vi.useRealTimers();
     }
+  }, 15000);
+
+  it("returns an answer as soon as it arrives", async () => {
+    const [q] = await room(env as any).ask("claude-code", ["chatgpt"], "すぐ返る");
+    const waiting = room(env as any).wait([q!.id], "claude-code", 30_000);
+    await new Promise((r) => setTimeout(r, 50));
+    const answeredAt = Date.now();
+    await tool("chatgpt", "answer", { id: q!.id, answer: "はい" });
+    expect((await waiting)[0]).toMatchObject({ answer: "はい" });
+    expect(Date.now() - answeredAt).toBeLessThan(900);
+  });
+
+  it("still lists new questions when old ones were never answered", async () => {
+    for (let i = 1; i <= 25; i++) await room(env as any).ask("other", ["claude-code"], `質問${i}`);
+    const { questions } = await tool("claude-code", "list_questions");
+    expect(questions.map((q: { question: string }) => q.question)).toEqual(Array.from({ length: 20 }, (_, i) => `質問${i + 6}`));
+    // 新しいほうに答えれば、残りの古い質問も出てくる
+    for (const q of questions) await tool("claude-code", "answer", { id: q.id, answer: "はい" });
+    const rest = (await tool("claude-code", "list_questions")).questions;
+    expect(rest.map((q: { question: string }) => q.question)).toEqual([1, 2, 3, 4, 5].map((i) => `質問${i}`));
+    for (const q of rest) await tool("claude-code", "answer", { id: q.id, answer: "はい" });
   });
 
   it("muse can both answer and ask", async () => {
@@ -199,7 +220,7 @@ describe("events", () => {
     status = 200; // 失敗したので、期限が来たら同じ ID で送り直す
     await vi.waitFor(() => expect(got).toHaveLength(2), 8000);
     expect(got[1].eventId).toBe(got[0].eventId);
-    expect(await runDurableObjectAlarm(room(env as any))).toBe(false); // もう予定はない
+    await vi.waitFor(async () => expect(await runDurableObjectAlarm(room(env as any))).toBe(false)); // もう予定はない
 
     expect((await call("chatgpt", "events/unsubscribe", target(url))).result).toBeTruthy();
     await room(env as any).ask("claude-code", ["chatgpt"], "届かない");

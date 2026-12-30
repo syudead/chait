@@ -6,6 +6,7 @@ body { margin: 0; font-family: system-ui, sans-serif; color: #222; background: #
 .login input, .login button { padding: .5rem; font-size: 1rem; }
 
 main { max-width: 48rem; margin: 0 auto; padding: 1rem; }
+.logout { display: block; margin: 0 0 1rem auto; }
 article { margin-bottom: 1rem; padding: 1rem; background: #fff; border: 1px solid #ddd; border-radius: 6px; }
 .meta { font-size: .8rem; color: #666; margin-bottom: .25rem; }
 .meta b { color: #222; font-size: .9rem; }

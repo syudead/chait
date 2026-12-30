@@ -1,4 +1,4 @@
 import type { Env } from "./shared/env";
 
-/** MVP は1ワークスペース。 */
+/** 質問も登録も、すべて1つの Durable Object に置く。 */
 export const room = (env: Env) => env.WORKSPACE.get(env.WORKSPACE.idFromName("default"));

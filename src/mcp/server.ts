@@ -8,6 +8,8 @@ import { registerEvents } from "./events";
 
 /** クライアント側のツール制限時間（60秒が多い）より短く待つ。 */
 const WAIT_MS = 45_000;
+/** Durable Object を1回に待たせる時間。デプロイなどで切れても、質問の id を失わずに待ち直せるよう短く区切る。 */
+const SLICE_MS = 3_000;
 
 const ok = (v: unknown): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(v) }] });
 const fail = (message: string): CallToolResult => ({ isError: true, content: [{ type: "text", text: message }] });
@@ -16,7 +18,15 @@ const fail = (message: string): CallToolResult => ({ isError: true, content: [{ 
 async function waitAnswers(env: Env, me: string, ids: number[]): Promise<CallToolResult> {
   const until = Date.now() + WAIT_MS;
   for (;;) {
-    const questions: Question[] = await room(env).get(ids, me);
+    const left = until - Date.now();
+    let questions: Question[];
+    try {
+      questions = await room(env).wait(ids, me, Math.max(0, Math.min(left, SLICE_MS)));
+    } catch (e) {
+      if (left <= 0) throw e;
+      await new Promise((r) => setTimeout(r, 1000));
+      continue;
+    }
     const missing = ids.filter((id) => !questions.some((q) => q.id === id));
     if (missing.length) return fail(`You have no question ${missing.join(", ")}.`);
     const waiting = questions.filter((q) => q.answer === null).map((q) => q.id);
@@ -27,7 +37,6 @@ async function waitAnswers(env: Env, me: string, ids: number[]): Promise<CallToo
         q.answer === null ? { id: q.id, status: "pending", from: q.answerer } : { id: q.id, status: "answered", from: q.answerer, answer: q.answer });
       return ok(results.length === 1 ? { ...results[0], ...next } : { status, answers: results, ...next });
     }
-    await new Promise((r) => setTimeout(r, 1000));
   }
 }
 
@@ -57,7 +66,7 @@ export function buildMcpServer(env: Env, me: string): McpServer {
     },
     async ({ to, question }) => {
       const answerers = to === "all" ? names.filter((n) => !isSameAgent(n, me)) : [...new Set([to].flat())];
-      if (answerers.some((n) => n === me)) return fail("You cannot ask yourself.");
+      if (answerers.includes(me as Answerer)) return fail("You cannot ask yourself.");
       const asked = await room(env).ask(me, answerers, question);
       return waitAnswers(env, me, asked.map((q) => q.id));
     },
