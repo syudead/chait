@@ -28,7 +28,7 @@ async function nextQuestion(me: string) {
 
 describe("questions", () => {
   it("requires login for the screen and a token for MCP", async () => {
-    expect((await SELF.fetch(`${BASE}/api/v1/questions`)).status).toBe(401);
+    expect((await SELF.fetch(`${BASE}/api/v1/talk`)).status).toBe(401);
     expect((await SELF.fetch(`${BASE}/mcp?name=chatgpt`, { method: "POST" })).status).toBe(401);
   });
 
@@ -55,7 +55,7 @@ describe("questions", () => {
 
     const login = await SELF.fetch(`${BASE}/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: "test-owner" }) });
     const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-    const seen = (await (await SELF.fetch(`${BASE}/api/v1/questions`, { headers: { cookie } })).json()) as any;
+    const seen = (await (await SELF.fetch(`${BASE}/api/v1/talk`, { headers: { cookie } })).json()) as any;
     expect(seen.questions).toMatchObject([{ asker: "claude-code", text: "Redditのこの投稿は？", replies: [{ agent: "chatgpt", text: "こうです", notice: "none" }] }]);
   });
 
@@ -72,9 +72,13 @@ describe("questions", () => {
       status: "answered",
       answers: [{ from: "chatgpt", answer: "chatgptの回答" }, { from: "claude-code", answer: "claude-codeの回答" }],
     });
-    const ids = result.answers.map((a: { id: number }) => a.id);
-    expect(await tool("other", "get_answer", { id: ids })).toEqual(result);
-    expect(await tool("chatgpt", "get_answer", { id: ids })).toHaveProperty("error"); // 質問した本人だけ
+    const { id } = result; // 相手が複数でも、番号は1つ
+    expect(await tool("other", "get_answer", { id })).toEqual(result);
+    expect(await tool("other", "get_answer", { id: [id] })).toEqual(result);
+    expect(await tool("other", "get_answer", { id, from: ["claude-code"] })).toEqual({ id, status: "answered", from: "claude-code", answer: "claude-codeの回答" });
+    expect(await tool("other", "get_answer", { id, from: ["muse"] })).toHaveProperty("error");
+    expect((await tool("other", "get_answer", { id: [id, 9999] })).error).toContain("no question 9999");
+    expect(await tool("chatgpt", "get_answer", { id })).toHaveProperty("error"); // 質問した本人だけ
   });
 
   it.each(["claude-code", "claude"])("all from %s reaches every agent except Claude", async (me) => {
@@ -109,11 +113,13 @@ describe("questions", () => {
       const partial = await asking;
       expect(partial).toMatchObject({
         status: "pending",
-        answers: [{ id: fast.id, status: "answered", answer: "先に回答" }, { id: late.id, status: "pending", from: "claude-code" }],
+        id: fast.id,
+        answers: [{ from: "chatgpt", status: "answered", answer: "先に回答" }, { from: "claude-code", status: "pending" }],
       });
-      expect(partial.next).toContain(`id ${late.id} `); // 残りだけを待てばよい
+      expect(late.id).toBe(fast.id);
+      expect(partial.next).toContain(`id ${late.id} and from ["claude-code"]`); // 残りだけを待てばよい
       await tool("claude-code", "answer", { id: late.id, answer: "後から回答" });
-      expect(await tool("other", "get_answer", { id: late.id })).toMatchObject({ status: "answered", answer: "後から回答" });
+      expect(await tool("other", "get_answer", { id: late.id, from: ["claude-code"] })).toMatchObject({ status: "answered", answer: "後から回答" });
     } finally {
       vi.useRealTimers();
     }
@@ -125,7 +131,7 @@ describe("questions", () => {
     await new Promise((r) => setTimeout(r, 50));
     const answeredAt = Date.now();
     await tool("chatgpt", "answer", { id: q!.id, answer: "はい" });
-    expect((await waiting)[0]).toMatchObject({ answer: "はい" });
+    expect((await waiting).replies[0]).toMatchObject({ answer: "はい" });
     expect(Date.now() - answeredAt).toBeLessThan(900);
   });
 

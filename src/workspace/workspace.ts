@@ -6,9 +6,9 @@ import { MuseGadget } from "../notify/muse/channel";
 import type { Pairing } from "../notify/muse/push";
 import { NEVER, Webhooks, type Subscription } from "../notify/webhooks";
 import { AGENTS, AGENT_IDS } from "../shared/agents";
-import type { AgentStatus, Question, QuestionPage } from "../shared/api";
+import type { AgentStatus, Question, Talk } from "../shared/api";
 import { Outbox } from "./outbox";
-import { Questions, type Assignment } from "./questions";
+import { Questions, type Asked, type Assignment } from "./questions";
 import { migrate } from "./schema";
 
 export class WorkspaceDO extends DurableObject<Env> {
@@ -45,7 +45,7 @@ export class WorkspaceDO extends DurableObject<Env> {
   /** 宛先の本人が1回だけ答えられる。答えられなければ false。 */
   answer(id: number, answerer: string, answer: string): boolean {
     if (!this.questions.answer(id, answerer, answer)) return false;
-    this.broadcast(id);
+    this.broadcast(this.questions.resolve(id)!);
     for (const wake of this.waiters) wake();
     return true;
   }
@@ -54,13 +54,13 @@ export class WorkspaceDO extends DurableObject<Env> {
     return this.questions.pending(answerer);
   }
 
-  /** 自分のした質問の全部に回答がそろうか、ms たつまで待って返す。 */
-  async wait(ids: number[], asker: string, ms: number): Promise<Assignment[]> {
+  /** 自分のした質問の全部に回答がそろうか、ms たつまで待って返す。from があれば、その相手の回答だけを待つ。 */
+  async wait(ids: number[], asker: string, ms: number, from?: string[]): Promise<Asked> {
     const until = Date.now() + ms;
     for (;;) {
-      const questions = this.questions.askedBy(asker, ids);
+      const asked = this.questions.askedBy(asker, ids, from);
       const left = until - Date.now();
-      if (left <= 0 || questions.length < ids.length || questions.every((q) => q.answer !== null)) return questions;
+      if (left <= 0 || asked.missing.length || asked.replies.every((q) => q.answer !== null)) return asked;
       await new Promise<void>((resolve) => {
         const wake = () => { clearTimeout(timer); this.waiters.delete(wake); resolve(); };
         const timer = setTimeout(wake, left);
@@ -95,8 +95,12 @@ export class WorkspaceDO extends DurableObject<Env> {
 
   // ---- 画面から ----
 
-  page(query: { before?: number; waiting?: boolean; limit: number }): QuestionPage {
-    return this.questions.page(query);
+  talk(before: string | undefined, limit: number): Talk {
+    return this.questions.talk(before, limit);
+  }
+
+  search(text: string, limit: number): Question[] {
+    return this.questions.search(text, limit);
   }
 
   find(id: number): Question | null {
@@ -118,10 +122,10 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   /** 変わった質問を、開いている画面すべてに流す。 */
-  private broadcast(reply: number) {
+  private broadcast(id: number) {
     const sockets = this.ctx.getWebSockets();
     if (!sockets.length) return;
-    const message = JSON.stringify(this.questions.findByReply(reply));
+    const message = JSON.stringify(this.questions.find(id));
     for (const ws of sockets) {
       try { ws.send(message); } catch { /* 切断済み */ }
     }

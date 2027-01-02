@@ -8,7 +8,10 @@ import { Pairing } from "./notify/muse/push";
 import type { AgentsResponse } from "./shared/api";
 import { room } from "./workspace/room";
 
+/** 1回に読む発言（質問か回答）の数 */
 const PAGE_SIZE = 40;
+const SEARCH_SIZE = 40;
+const MAX_SEARCH = 200;
 
 type AppEnv = { Bindings: WorkerEnv };
 export const api = new Hono<AppEnv>();
@@ -23,9 +26,14 @@ const positive = (v: string | undefined) => (v && /^[1-9]\d{0,14}$/.test(v) ? Nu
 const json = (c: Context<AppEnv>) =>
   c.req.header("content-type")?.includes("application/json") ? c.req.json().catch(() => null) : null;
 
-/** 新しい順。?before=<id> でその前のページ、?waiting=1 で回答待ちだけ。 */
-api.get("/questions", async (c) =>
-  c.json(await room(c.env).page({ before: positive(c.req.query("before")), waiting: c.req.query("waiting") === "1", limit: PAGE_SIZE })));
+/** 会話の新しいほうから。?before=<時刻> でその前の区切り。 */
+api.get("/talk", async (c) => c.json(await room(c.env).talk(c.req.query("before"), PAGE_SIZE)));
+
+/** ?q= の言葉が質問か回答にあるもの。数字なら、その番号の質問も。新しい順。 */
+api.get("/search", async (c) => {
+  const text = (c.req.query("q") ?? "").trim().slice(0, MAX_SEARCH);
+  return c.json(text ? await room(c.env).search(text, SEARCH_SIZE) : []);
+});
 
 api.get("/questions/:id", async (c) => {
   const id = positive(c.req.param("id"));

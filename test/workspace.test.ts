@@ -10,9 +10,9 @@ const secret = `whsec_${btoa("k".repeat(32))}`;
 const subscription = (id: string, owner = "chatgpt") => ({ id, owner, url: `https://${id}.example.com/`, secret, expiresAt: Date.now() + 60_000 });
 
 describe("migration", () => {
-  it("keeps the numbers, answers and queued notifications of the first schema", async () => {
+  it("gives each question one number, and keeps the old numbers, answers and queued notifications", async () => {
     await runInDurableObject(fresh(), async (_, { storage }) => {
-      for (const t of ["replies", "asks", "questions", "deliveries", "subscriptions"]) storage.sql.exec(`DROP TABLE ${t}`);
+      for (const t of ["aliases", "replies", "asks", "questions", "deliveries", "subscriptions"]) storage.sql.exec(`DROP TABLE ${t}`);
       storage.kv.delete("schema");
       storage.sql.exec(`CREATE TABLE questions (id INTEGER PRIMARY KEY AUTOINCREMENT, asker TEXT NOT NULL, answerer TEXT NOT NULL,
         question TEXT NOT NULL, answer TEXT, asked_at TEXT NOT NULL, answered_at TEXT)`);
@@ -21,44 +21,68 @@ describe("migration", () => {
       const add = (id: number, asker: string, to: string, text: string, answer: string | null, at: string) =>
         storage.sql.exec(`INSERT INTO questions VALUES (?, ?, ?, ?, ?, ?, ?)`, id, asker, to, text, answer, at, answer && "2026-12-30T00:05:00.000Z");
       add(3, "claude", "chatgpt", "同じ文", "はい", "2026-12-29T00:00:00.000Z");
-      add(7, "claude", "chatgpt", "全員へ", "A", "2026-12-30T00:00:00.000Z");
-      add(8, "claude", "muse", "全員へ", null, "2026-12-30T00:00:00.002Z");
-      add(9, "claude", "chatgpt", "同じ文", null, "2026-12-30T00:01:00.000Z");
-      add(10, "claude", "chatgpt", "同じ文", null, "2026-12-30T00:01:00.500Z"); // 同じ相手への聞き直しは別の質問
+      add(7, "claude", "chatgpt", "同じ文", null, "2026-12-30T00:00:00.000Z");
+      add(8, "claude", "chatgpt", "同じ文", null, "2026-12-30T00:00:00.500Z"); // 同じ相手への聞き直しは別の質問
+      add(9, "claude", "chatgpt", "全員へ", "A", "2026-12-30T00:01:00.000Z");
+      add(10, "claude", "muse", "全員へ", null, "2026-12-30T00:01:00.002Z");
       storage.sql.exec(`INSERT INTO subscriptions VALUES ('grok', 'grok', 'https://x.example.com/', 's', 8640000000000000)`);
-      storage.sql.exec(`INSERT INTO deliveries VALUES (8, 'muse', 1, 5)`);
+      storage.sql.exec(`INSERT INTO deliveries VALUES (10, 'muse', 1, 5)`);
 
       migrate(storage);
       migrate(storage); // 2回目は何もしない
 
       const q = new Questions(storage.sql);
-      const { questions } = q.page({ limit: 10 });
-      expect(questions.map((x) => [x.text, x.replies.map((r) => [r.id, r.agent, r.text, r.notice])])).toEqual([
-        ["同じ文", [[10, "chatgpt", null, null]]],
-        ["同じ文", [[9, "chatgpt", null, null]]],
-        ["全員へ", [[7, "chatgpt", "A", null], [8, "muse", null, "sending"]]],
-        ["同じ文", [[3, "chatgpt", "はい", null]]],
+      const { questions } = q.talk(undefined, 10);
+      expect(questions.map((x) => [x.id, x.text, x.replies.map((r) => [r.agent, r.text, r.notice])])).toEqual([
+        [3, "同じ文", [["chatgpt", "はい", null]]],
+        [7, "同じ文", [["chatgpt", null, null]]],
+        [8, "同じ文", [["chatgpt", null, null]]],
+        [9, "全員へ", [["chatgpt", "A", null], ["muse", null, "sending"]]],
       ]);
-      expect(q.askedBy("claude", [7])).toMatchObject([{ id: 7, answer: "A" }]);
-      expect(q.create("claude", ["muse"], "次")[0]!.id).toBe(11);
-      expect(storage.sql.exec(`SELECT * FROM deliveries`).toArray()).toHaveLength(1);
+      expect(q.find(10)?.id).toBe(9); // 前の番号でも開ける
+      expect(q.find(5)).toBeNull();
+      expect(q.askedBy("claude", [10])).toMatchObject({ missing: [], replies: [{ id: 9, answer: "A" }, { id: 9, answer: null }] });
+      expect(q.answer(10, "muse", "B")).toBe(true); // 前の番号で知らせてあった質問にも答えられる
+      expect(q.create("claude", ["muse"], "次")[0]!.id).toBe(11); // 使ったことのある番号は振らない
+      expect(storage.sql.exec(`SELECT * FROM deliveries`).toArray()).toEqual([{ question: 9, agent: "muse", subscription: "muse", attempts: 1, due: 5 }]);
       expect(storage.sql.exec(`SELECT id FROM subscriptions`).toArray()).toEqual([{ id: "grok" }]);
     });
   });
 });
 
 describe("screen", () => {
-  it("pages from new to old and filters the waiting ones", async () => {
+  it("pages the talk by when things were said", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const room = fresh();
+      const at = (second: number) => vi.setSystemTime(Date.UTC(2027, 0, 1, 0, 0, second));
+      for (let i = 1; i <= 4; i++) { at(i); await room.ask("claude", ["claude-code", "muse"], `質問${i}`); }
+      at(5); expect(await room.answer(1, "muse", "遅い回答")).toBe(true);
+      const ids = (t: { questions: { id: number }[] }) => t.questions.map((q) => q.id);
+      const first = await room.talk(undefined, 2); // 質問4と、質問1への回答
+      expect(ids(first)).toEqual([1, 4]);
+      expect(first.from).toBe("2027-01-01T00:00:04.000Z");
+      const second = await room.talk(first.from!, 2);
+      expect(ids(second)).toEqual([2, 3]);
+      const last = await room.talk(second.from!, 2);
+      expect(ids(last)).toEqual([1]);
+      expect(last.from).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("finds questions by their words, their answers and their number", async () => {
     const room = fresh();
-    for (let i = 1; i <= 5; i++) await room.ask("claude", ["claude-code", "muse"], `質問${i}`);
-    for (const id of [1, 2, 3]) expect(await room.answer(id, id % 2 ? "claude-code" : "muse", "はい")).toBe(true); // 質問1は両方、2は片方
-    const texts = (p: { questions: { text: string }[] }) => p.questions.map((q) => q.text);
-    const first = await room.page({ limit: 2 });
-    expect(texts(first)).toEqual(["質問5", "質問4"]);
-    expect(texts(await room.page({ limit: 3, before: first.next! }))).toEqual(["質問3", "質問2", "質問1"]);
-    const waiting = await room.page({ limit: 10, waiting: true });
-    expect(texts(waiting)).toEqual(["質問5", "質問4", "質問3", "質問2"]);
-    expect(waiting.next).toBeNull();
+    await room.ask("claude", ["chatgpt", "muse"], "Wi-Fiの機種");
+    await room.ask("claude", ["muse"], "100%の意味");
+    await room.answer(1, "muse", "U7 Lite");
+    const ids = async (text: string) => (await room.search(text, 10)).map((q) => q.id);
+    expect(await ids("wi-fi")).toEqual([1]);
+    expect(await ids("u7 lite")).toEqual([1]);
+    expect(await ids("%")).toEqual([2]);
+    expect(await ids("2")).toEqual([2]);
+    expect(await ids("ない言葉")).toEqual([]);
   });
 });
 
@@ -66,7 +90,7 @@ describe("notices", () => {
   afterEach(() => vi.restoreAllMocks());
   const respond = (status: (host: string) => number) =>
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => new Response(null, { status: status(new URL(String(url)).host) }));
-  const notice = async (room: ReturnType<typeof fresh>) => (await room.page({ limit: 1 })).questions[0]!.replies[0]!.notice;
+  const notice = async (room: ReturnType<typeof fresh>) => (await room.talk(undefined, 1)).questions[0]!.replies[0]!.notice;
 
   it("says when nobody can be told", async () => {
     const room = fresh();

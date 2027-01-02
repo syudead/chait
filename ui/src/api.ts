@@ -1,4 +1,4 @@
-import type { AgentsResponse, Question, QuestionPage } from "../../src/shared/api";
+import type { AgentsResponse, Question, Talk } from "../../src/shared/api";
 
 /** サインインが切れていたら、今の場所に戻ってこられるようにサインインへ移る。 */
 export function toLogin(): never {
@@ -18,8 +18,8 @@ async function get<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const getPage = (waiting: boolean, before?: number) =>
-  get<QuestionPage>(`/questions?${new URLSearchParams({ ...(waiting && { waiting: "1" }), ...(before && { before: String(before) }) })}`);
+export const getTalk = (before?: string) => get<Talk>(`/talk${before ? `?${new URLSearchParams({ before })}` : ""}`);
+export const search = (q: string) => get<Question[]>(`/search?${new URLSearchParams({ q })}`);
 export const getQuestion = (id: number) => get<Question>(`/questions/${id}`);
 export const getAgents = () => get<AgentsResponse>("/agents");
 

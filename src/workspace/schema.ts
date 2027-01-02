@@ -40,6 +40,36 @@ const MIGRATIONS: Migration[] = [
     sql.exec(`CREATE INDEX replies_ask ON replies (ask)`);
     sql.exec(`CREATE INDEX replies_waiting ON replies (agent, id) WHERE text IS NULL`);
   },
+  // 3: 番号を質問ごとに1つにする。これまでは、画面の番号（asks.id）とエージェントの番号（replies.id）が別だった。
+  //    質問の番号は、その中で一番若いエージェントの番号にする。残りのエージェントの番号は aliases から引ける。
+  (sql) => {
+    sql.exec(`CREATE TABLE new_asks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asker TEXT NOT NULL, text TEXT NOT NULL, asked_at TEXT NOT NULL)`);
+    // 使ったことのある番号を新しい質問に振らないよう、最後の番号まで採番を進めておく
+    sql.exec(`INSERT INTO new_asks SELECT MAX(id), '', '', '' FROM replies HAVING MAX(id) IS NOT NULL`);
+    sql.exec(`DELETE FROM new_asks`);
+    sql.exec(`INSERT INTO new_asks SELECT MIN(r.id), a.asker, a.text, a.asked_at FROM asks a JOIN replies r ON r.ask = a.id GROUP BY a.id`);
+    sql.exec(`CREATE TABLE new_replies (
+      ask INTEGER NOT NULL REFERENCES new_asks(id), agent TEXT NOT NULL,
+      text TEXT, answered_at TEXT, notice TEXT, PRIMARY KEY (ask, agent))`);
+    sql.exec(`CREATE TABLE aliases (id INTEGER PRIMARY KEY, ask INTEGER NOT NULL)`);
+    sql.exec(`INSERT INTO aliases SELECT r.id, (SELECT MIN(id) FROM replies WHERE ask = r.ask) FROM replies r`);
+    sql.exec(`INSERT INTO new_replies SELECT l.ask, r.agent, r.text, r.answered_at, r.notice FROM replies r JOIN aliases l ON l.id = r.id ORDER BY r.id`);
+    sql.exec(`CREATE TABLE new_deliveries (
+      question INTEGER NOT NULL, agent TEXT NOT NULL, subscription TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, PRIMARY KEY (question, subscription))`);
+    sql.exec(`INSERT INTO new_deliveries SELECT l.ask, r.agent, d.subscription, d.attempts, d.due
+      FROM deliveries d JOIN replies r ON r.id = d.question JOIN aliases l ON l.id = r.id`);
+    sql.exec(`DELETE FROM aliases WHERE id = ask`);
+    for (const table of ["deliveries", "replies", "asks"]) {
+      sql.exec(`DROP TABLE ${table}`);
+      sql.exec(`ALTER TABLE new_${table} RENAME TO ${table}`);
+    }
+    sql.exec(`CREATE INDEX asks_time ON asks (asked_at)`);
+    sql.exec(`CREATE INDEX replies_time ON replies (answered_at)`);
+    sql.exec(`CREATE INDEX replies_waiting ON replies (agent, ask) WHERE text IS NULL`);
+  },
 ];
 
 const VERSION = "schema";

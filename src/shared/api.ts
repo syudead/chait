@@ -8,9 +8,8 @@ import type { AgentId, Push } from "./agents";
  */
 export type Notice = "none" | "sending" | "sent" | "unknown" | "failed";
 
-/** 相手1人分の回答。text が null なら回答待ち。id はエージェントが質問を指すのに使う番号。 */
+/** 相手1人分の回答。text が null なら回答待ち。 */
 export interface Reply {
-  id: number;
   agent: string;
   text: string | null;
   answeredAt: string | null;
@@ -18,7 +17,7 @@ export interface Reply {
   notice: Notice | null;
 }
 
-/** 質問1回分。相手が複数なら replies も複数になる。 */
+/** 質問1回分。相手が複数なら replies も複数になる。id は、画面でも URL でもエージェントとのやり取りでも使う番号。 */
 export interface Question {
   id: number;
   asker: string;
@@ -27,10 +26,10 @@ export interface Question {
   replies: Reply[];
 }
 
-export interface QuestionPage {
+/** 会話の一区切り。from 以降の質問と回答がすべて入っている。null なら最初の発言まで入っている。 */
+export interface Talk {
   questions: Question[];
-  /** これより古い質問があるときの、次の before */
-  next: number | null;
+  from: string | null;
 }
 
 /** エージェントが OAuth で chait につながっている許可1件。 */
